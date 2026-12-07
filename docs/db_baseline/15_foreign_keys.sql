@@ -30,6 +30,8 @@ alter table public.profiles add constraint profiles_user_id_fkey FOREIGN KEY (us
 
 alter table public.subscriber_alert_log add constraint subscriber_alert_log_news_id_fkey FOREIGN KEY (news_id) REFERENCES news_feed(id) ON DELETE CASCADE;
 
+alter table public.team_candidate_log add constraint team_candidate_log_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE;
+
 alter table public.team_criteria add constraint team_criteria_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE;
 
 alter table public.team_grading_answers add constraint team_grading_answers_item_fkey FOREIGN KEY (set_id, news_id) REFERENCES team_grading_items(set_id, news_id) ON DELETE CASCADE;
@@ -49,6 +51,8 @@ alter table public.team_grading_trial_verdicts add constraint team_grading_trial
 alter table public.team_grading_trial_verdicts add constraint team_grading_trial_verdicts_trial_id_fkey FOREIGN KEY (trial_id) REFERENCES team_grading_trials(id) ON DELETE CASCADE;
 
 alter table public.team_grading_trials add constraint team_grading_trials_set_id_fkey FOREIGN KEY (set_id) REFERENCES team_grading_sets(id) ON DELETE CASCADE;
+
+alter table public.team_news_settings add constraint team_news_settings_team_id_fkey FOREIGN KEY (team_id) REFERENCES teams(id) ON DELETE CASCADE;
 
 alter table public.team_urgency add constraint team_urgency_news_id_fkey FOREIGN KEY (news_id) REFERENCES news_feed(id) ON DELETE CASCADE;
 

@@ -47,7 +47,7 @@ def audit_day(date_str: str, content: str, show: int = 5) -> dict:
     lo = (day - datetime.timedelta(days=1)).isoformat() + 'T00:00:00'
     hi = date_str + 'T23:59:59'
     rows = sb.table('news_feed').select('id,title,importance,published_at,source') \
-        .gte('published_at', lo).lte('published_at', hi).limit(1000).execute().data or []
+        .gte('published_at', lo).lte('published_at', hi).or_('origin.is.null,origin.neq.team').limit(1000).execute().data or []
     urgent = [r for r in rows if r.get('importance') == '긴급']
     in_brief = set(ID_RE.findall(content))
     missed = [r for r in urgent if r['id'] not in in_brief]

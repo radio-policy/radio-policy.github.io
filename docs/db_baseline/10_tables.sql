@@ -784,6 +784,20 @@ create table if not exists public.system_status (
 );
 alter table public.system_status enable row level security;
 
+create table if not exists public.team_candidate_log (
+  team_id smallint not null,
+  url text not null,
+  title text not null,
+  snippet text,
+  oid text,
+  published_at timestamp with time zone,
+  seen_at timestamp with time zone default now() not null,
+  gate_hit boolean default false not null,
+  saved boolean default false not null,
+  constraint team_candidate_log_pkey PRIMARY KEY (team_id, url)
+);
+alter table public.team_candidate_log enable row level security;
+
 create table if not exists public.team_criteria (
   team_id smallint not null,
   criteria text default ''::text not null,
@@ -924,6 +938,20 @@ create table if not exists public.team_grading_trials (
   constraint team_grading_trials_status_check CHECK ((status = ANY (ARRAY['pending'::text, 'judged'::text, 'applied'::text, 'failed'::text])))
 );
 alter table public.team_grading_trials enable row level security;
+
+create table if not exists public.team_news_settings (
+  team_id smallint not null,
+  mode text default 'follow'::text not null,
+  source_oids text[],
+  search_terms text[],
+  gate_rule_ids text[],
+  ops_echo_until timestamp with time zone,
+  updated_at timestamp with time zone default now() not null,
+  updated_by uuid,
+  constraint team_news_settings_pkey PRIMARY KEY (team_id),
+  constraint team_news_settings_mode_check CHECK ((mode = ANY (ARRAY['follow'::text, 'own'::text])))
+);
+alter table public.team_news_settings enable row level security;
 
 create table if not exists public.team_urgency (
   news_id uuid not null,

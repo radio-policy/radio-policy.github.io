@@ -23,6 +23,7 @@
     team_rule_decision_judged·verdict_map
 기존 함수의 계약은 바꾸지 않고 함수 추가로만 넓힌다(사내판이 이 파일의 변경을 감시한다).
 """
+import re
 import unicodedata
 
 LEVELS = ('참고', '보통', '긴급')          # 등급 순서 = 인덱스
@@ -199,6 +200,50 @@ def alert_division_level(common_level, rows_by_team, rules_by_id, team_ids):
     for _, lv in effs[1:]:
         top = max_level(top, lv)
     return {'level': top, 'teams': [t for t, lv in effs if lv == top]}
+
+
+# ── 팀만 받기(own 모드)·매체 조건(#342, 2026-12-07, 설계 local_docs/마케팅전략팀_설계_261207.md §4-1 — Fable 재검토) ──
+# 팀 설정 표 team_news_settings의 mode='own' = 「그 팀 자신의 것(사람 수정·유효한 규칙 행·ai 행)이 있는 기사만」.
+# 자신의 것이 없으면(팀 행 없음·꺼지거나 지워진 규칙의 낡은 행·등급 밖 값 = effective_team_urgency의 source 'common')
+# '참고'. mode가 'own'이 아니면(없음·None·모르는 값) 기존 함수와 같은 값 — 기존 함수는 그대로(함수 추가만, 사내판 감시 대상).
+# 매체 조건 = 네이버 뉴스 url의 언론사 번호(oid) 목록. 번호를 못 읽는 url은 목록이 있으면 받지 않는다.
+# JS판 teamViewLevelMode·alertTeamLevelMode·pressOid·sourceAllowed와 같은 규칙(케이스 urgency_team_cases.json).
+
+def team_view_level_mode(common_level, team_row, rules_by_id, mode):
+    """own 모드 팀이 보는 등급. 그 팀 자신의 것이 없으면 '참고'. own이 아니면 effective_team_urgency 등급."""
+    eff = effective_team_urgency(common_level, team_row, rules_by_id)
+    if mode == 'own' and eff['source'] == 'common':
+        return '참고'
+    return eff['level']
+
+
+def alert_team_level_mode(common_level, team_row, rules_by_id, mode):
+    """own 모드 팀의 알림 등급. 자신의 것이 없으면 '참고', 있으면 alert_team_level 그대로."""
+    if mode == 'own' and effective_team_urgency(common_level, team_row, rules_by_id)['source'] == 'common':
+        return '참고'
+    return alert_team_level(common_level, team_row, rules_by_id)
+
+
+# 네이버 뉴스 기사 주소: n.news.naver.com/mnews/article/<oid>/<aid>, m.entertain.naver.com/article/<oid>/<aid>
+# (2026-12-07 최근 30일 수집분 실측 — 네이버 주소 6,388건이 이 두 꼴뿐), 옛 꼴 …naver.com/…?oid=<oid>&aid=…
+_NAVER_ARTICLE_RE = re.compile(r'^https?://(?:[a-z0-9-]+\.)*naver\.com/(?:mnews/)?article/(\d{3})/\d+', re.I)
+_NAVER_OID_Q_RE = re.compile(r'^https?://(?:[a-z0-9-]+\.)*naver\.com/[^#]*[?&]oid=(\d{3})(?:&|#|$)', re.I)
+
+
+def press_oid(url):
+    """네이버 뉴스 url의 언론사 번호(세 자리 글자) 또는 None."""
+    if not isinstance(url, str):
+        return None
+    m = _NAVER_ARTICLE_RE.match(url) or _NAVER_OID_Q_RE.match(url)
+    return m.group(1) if m else None
+
+
+def source_allowed(url, oids):
+    """oids가 비었으면(None·빈 목록) True. 아니면 press_oid(url)이 그 안에 있을 때만 True(번호를 못 읽으면 False)."""
+    if not isinstance(oids, (list, tuple)) or not oids:
+        return True
+    o = press_oid(url)
+    return o is not None and o in oids
 
 
 # ── 문장 조건(#251, 2026-09-27, 설계안 §10-2 — Fable 재검토) ─────────────────────────────────────

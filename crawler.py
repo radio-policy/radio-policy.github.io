@@ -3770,7 +3770,7 @@ _OPEN_VERDICT_COLS = 'rule_id,sentence_rev,news_id,team_id,status,attempts,creat
 _LATE_ALERT_PAIRS: dict = {}
 _RULE_ID_RE = re.compile(r'[a-z0-9_]+')    # 표 CHECK urgency_rules_id_check와 같은 모양 — or 필터 글에 그대로 넣어도 안전
 _NEWS_LIGHT_COLS = 'id,title,screen_text,summary'                   # 낱말 확인만(본문 없이)
-_NEWS_JUDGE_COLS = 'id,title,screen_text,summary,content,urgency'   # 판정·팀 결정
+_NEWS_JUDGE_COLS = 'id,title,screen_text,summary,content,urgency,origin'   # 판정·팀 결정(origin — 팀 전용 기사는 관문 규칙만, #342)
 
 
 def _fetch_news(ids, cols: str) -> dict:
@@ -4099,14 +4099,20 @@ def _rewrite_team_rows(pairs: dict, news: dict, team_rules: dict) -> tuple:
                 .in_('news_id', chunk).execute().data or []:
             existing[(t.get('news_id'), t.get('team_id'))] = t
     ins, upd, dels = [], [], {}
+    if any((news.get(nid) or {}).get('origin') == 'team' for s in pairs.values() for nid in s):
+        load_team_news_settings()                # 팀 전용 기사가 있을 때만(#342)
     for tid in sorted(pairs):
         trules = team_rules.get(tid) or []
+        gate_ids = set((_team_setting(tid) or {}).get('gate_rule_ids') or [])
         for nid in sorted(pairs[tid]):
             n = news.get(nid)
-            if not n or not trules:
+            # 팀 전용 기사(origin='team', #342 설계 §4-2 ⑧)는 그 팀의 관문 규칙만으로 정한다 — 낱말만 있는 규칙이 보통 행을 만들어
+            # 비교군을 오염시키거나(I1) 위에 놓인 낱말 규칙이 중요 판정을 가리지 않게(규칙 순서에 기대지 않는다)
+            rs = [r for r in trules if r.get('id') in gate_ids] if (n or {}).get('origin') == 'team' else trules
+            if not n or not rs:
                 continue
             dec = urgency_rules.team_rule_decision_judged(
-                trules, n.get('title') or '', urgency_rules.rule_input_text(n.get('screen_text'), n.get('summary')),
+                rs, n.get('title') or '', urgency_rules.rule_input_text(n.get('screen_text'), n.get('summary')),
                 n.get('urgency'), urgency_rules.verdict_map(by_news.get(nid)))
             ex = existing.get((nid, tid))
             if ex and ex.get('source') != 'rule':
@@ -5681,6 +5687,9 @@ def _reset_audience_state() -> None:
     _SUMMARY_FAILS[0] = 0
     _AUD_CTX.clear()
     _AUD_STATS.update({'units': 0, '긴급': 0, '보통': 0, '오류': 0, 'ai': 0})
+    _TEAM_NEWS['settings'] = None        # 팀 설정 사본(#342)도 한 실행 안에서만
+    _TEAM_NEWS['names'] = {}
+    _TEAMONLY_STATS.clear()
 
 
 def audience_note() -> str:
@@ -5693,6 +5702,442 @@ def audience_note() -> str:
         return ''
     k = s.get('오류', 0)
     return f" team=긴급{s.get('긴급', 0)}/보통{s.get('보통', 0)}/오류{k}" + (f' fail={k}' if k else '')
+
+
+# ═══════════════════════════════════════════════════════
+#  팀 전용 수집·팀만 받기(own 모드)·매체 조건 (#342, 2026-12-07 — 설계 local_docs/마케팅전략팀_설계_261207.md,
+#  ⚠️ Fable 재검토 대상)
+#  · 설정은 표 team_news_settings(service_role 전용, 팀당 한 행)에만 — 실행당 한 번 읽어(load_team_news_settings) 복원·collect·
+#    late·팀 전용 경로가 같은 사본을 쓴다. 읽기 실패 = 그 실행 전체가 빈 설정(모든 팀이 종전 동작, 팀 전용 수집 없음) + 오류 수 +1.
+#    설정 행이 없는 팀은 결과가 종전과 바이트 단위로 같다(V1 — tests/test_team_news.py).
+#  · 등급은 _unit_level_x 한 곳(호출처: 복원·비교군·후보) — 팀 단위 't'만: 매체 조건(source_oids)에 안 맞으면 '참고',
+#    own 모드면 공용 매처의 mode 함수(urgency_rules.alert_team_level_mode / team_view_level_mode). 계산 규칙은 매처 파일에만(#250).
+#  · 팀 전용 기사(news_feed.origin='team')는 그 팀 't' 단위 계산에만 들어간다 — 'collect' 후보가 아니고(I1: 공통 선별을
+#    거치지 않은 기사는 AI 참 판정 없이 누구에게도 안 간다), 'late' 후보·비교군은 그 팀 't' 단위에서만. RLS(news_feed_sel)가
+#    브라우저 경로를 막고(I2), 30분 지난 기사만 저장해 공통 수집을 가로채지 않는다(I3).
+#  · 로그(Actions 로그는 공개)에는 건수만 — 검색어·제목·팀 낱말을 찍지 않는다.
+# ═══════════════════════════════════════════════════════
+TEAM_ONLY_BUDGET_S = 60          # 팀 전용 경로 전체 시간 예산 — 넘으면 남은 것은 다음 실행(같은 기사가 24시간 검색에 남는다)
+TEAM_ONLY_TERMS_PER_TEAM = 20    # 팀당 검색어 상한
+TEAM_ONLY_TERMS_TOTAL = 30       # 전 팀 합 검색어 상한(네이버 하루 한도 25,000 — 공통 55개 × 144 ≈ 7,900과 합쳐)
+TEAM_ONLY_RUN_MAX = 30           # 실행당 팀 전용 저장 상한(전 팀 합)
+TEAM_ONLY_DAY_MAX = 150          # 팀당 하루(KST) 팀 전용 저장 상한 — 넘으면 저장하지 않고 운영자 봇 하루 한 줄
+TEAM_ONLY_MIN_AGE_MIN = 30       # 발행 뒤 이만큼 지난 기사만(I3 — 공통 실행 세 번이 먼저 판정할 시간)
+TEAM_ONLY_MAX_AGE_H = 24         # 발행 24시간 안 기사만
+TEAM_SNIPPET_MAX = 600           # 「팀 요약」 길이(검색어들이 준 네이버 요약을 이어 붙인 글) — screen_text에 저장
+TEAM_CAND_KEEP_DAYS = 30         # team_candidate_log 보관(측정용)
+_TEAM_SETTINGS_COLS = 'team_id,mode,source_oids,search_terms,gate_rule_ids,ops_echo_until'
+_TEAM_ONLY_CAP_MARK = 'team_only_cap_alerted'      # app_config — 상한 알림을 보낸 날 'YYYY-MM-DD'(KST)
+_TEAM_NEWS: dict = {'settings': None, 'names': {}}  # 이번 실행의 설정 사본 {team_id: 설정}(None = 아직 안 읽음)·팀 이름 메모
+_TEAMONLY_STATS: dict = {}                         # 이번 실행 팀 전용 경로 합계(heartbeat 꼬리 teamonly_note)
+
+
+def _str_list(v) -> list:
+    """text[] 칸 → 앞뒤 공백을 뺀 비어 있지 않은 글자 목록(순서 유지, 중복 제거). 배열이 아니면 []."""
+    if not isinstance(v, (list, tuple)):
+        return []
+    return list(dict.fromkeys(x.strip() for x in v if isinstance(x, str) and x.strip()))
+
+
+def load_team_news_settings() -> dict:
+    """팀 설정 {team_id: {'mode', 'source_oids', 'search_terms', 'gate_rule_ids', 'ops_echo_until'}} — 실행당 한 번(재시도).
+    실패하면 그 실행 전체가 {}(모든 팀이 종전 동작·팀 전용 수집 없음)이고 오류 수 +1(heartbeat ' fail=K' → 워치독 경보).
+    mode는 'own'만 뜻이 있다(그 밖은 'follow'). source_oids가 비면 None(매체 조건 없음)."""
+    if _TEAM_NEWS['settings'] is not None:
+        return _TEAM_NEWS['settings']
+    out = {}
+    try:
+        data = _db_retry(lambda: sb.table('team_news_settings').select(_TEAM_SETTINGS_COLS).execute(),
+                         'team_news_settings').data or []
+        for r in data:
+            if r.get('team_id') is None:
+                continue
+            out[int(r['team_id'])] = {
+                'mode': 'own' if r.get('mode') == 'own' else 'follow',
+                'source_oids': _str_list(r.get('source_oids')) or None,
+                'search_terms': _str_list(r.get('search_terms')),
+                'gate_rule_ids': _str_list(r.get('gate_rule_ids')),
+                'ops_echo_until': r.get('ops_echo_until'),
+            }
+        if out:
+            print(f'[팀 설정] {len(out)}팀(own {sum(1 for s in out.values() if s["mode"] == "own")}·매체 조건 '
+                  f'{sum(1 for s in out.values() if s["source_oids"])}·팀 전용 수집 '
+                  f'{sum(1 for s in out.values() if s["search_terms"])})')
+    except Exception as e:
+        out = {}
+        _AUD_STATS['오류'] += 1
+        print(f'[팀 설정] 조회 실패 — 이번 실행은 모든 팀이 종전 동작(팀 전용 수집 없음): {str(e)[:80]}')
+    _TEAM_NEWS['settings'] = out
+    return out
+
+
+def _team_setting(team_id):
+    """이번 실행 사본의 그 팀 설정(없으면 None). 사본을 아직 안 읽었으면 None — 부르는 쪽이 먼저 load_team_news_settings()."""
+    return (_TEAM_NEWS['settings'] or {}).get(team_id)
+
+
+def _team_of_unit(unit: dict):
+    return unit['team_ids'][0] if unit.get('kind') == 't' and unit.get('team_ids') else None
+
+
+def _is_own_unit(unit: dict) -> bool:
+    st = _team_setting(_team_of_unit(unit))
+    return bool(st and st.get('mode') == 'own')
+
+
+def _no_common_copy(unit: dict) -> bool:
+    """공통 결과를 그대로 복사하면 안 되는 단위 — own 모드이거나 매체 조건이 있는 팀 단위(공통 결과에는 그 팀이 고른 '안 받음'이
+    빠져 있다). 이 단위는 'collect' 복사 지름길(_aud_same_inputs)과 조회 실패 때의 '[대체]'를 쓰지 않는다(설계 §4-2 ⑥)."""
+    st = _team_setting(_team_of_unit(unit))
+    return bool(st and (st.get('mode') == 'own' or st.get('source_oids')))
+
+
+def _unit_level_x(unit: dict, common, rows_by_team, rules_by_id, url, alert: bool = True) -> tuple:
+    """_unit_level + 팀 설정(#342, 설계 §4-2 ②) — 등급 계산은 이 함수 하나로(복원·비교군·후보). 팀 단위('t')이고 그 팀 설정이
+    있을 때만 달라진다: 매체 조건(source_oids)에 안 맞는 url → '참고' / own 모드 → 공용 매처의 mode 함수(alert = 알림 등급,
+    아니면 비교군 = 화면 등급). 그 밖(설정 없음·공통·실장 단위)은 _unit_level 그대로."""
+    tid = _team_of_unit(unit)
+    st = _team_setting(tid) if tid is not None else None
+    if st:
+        if st.get('source_oids') and not urgency_rules.source_allowed(url, st['source_oids']):
+            return '참고', [tid]
+        if st.get('mode') == 'own':
+            row = (rows_by_team or {}).get(tid)
+            fn = urgency_rules.alert_team_level_mode if alert else urgency_rules.team_view_level_mode
+            return fn(common, row, rules_by_id, 'own'), [tid]
+    return _unit_level(unit, common, rows_by_team, rules_by_id, alert=alert)
+
+
+def _team_name_memo(team_id) -> str:
+    """운영자 봇 줄용 팀 이름(실행당 메모, 조회 실패면 '팀 <id>'). 위쪽 _team_name(판정 비용 알림용)과 이름을 겹치지 않는다."""
+    names = _TEAM_NEWS['names']
+    if team_id not in names:
+        try:
+            r = sb.table('teams').select('name').eq('id', team_id).limit(1).execute().data or []
+            names[team_id] = (r[0].get('name') if r else '') or f'팀 {team_id}'
+        except Exception:
+            names[team_id] = f'팀 {team_id}'
+    return names[team_id]
+
+
+def _team_only_echo(unit: dict, items: list) -> None:
+    """설계 §4-2 ⑨ — 팀 전용 기사가 그 팀 큐에 들어가면 운영자 봇에 「📣 팀 전용 알림(<팀 이름>): <제목>」(설정 ops_echo_until까지).
+    운영자도 대시보드에서 팀 전용 기사를 못 보므로(RLS) 이 줄로 본다. 실패는 삼킨다."""
+    tid = _team_of_unit(unit)
+    team_items = [it for it in items or [] if it.get('origin') == 'team']
+    if tid is None or not team_items:
+        return
+    until = _parse_ts((_team_setting(tid) or {}).get('ops_echo_until'))
+    if until is None or until < datetime.now(timezone.utc):
+        return
+    try:
+        name = _team_name_memo(tid)
+        notify.send_telegram('\n'.join(f'📣 팀 전용 알림({name}): {it.get("title", "")}' for it in team_items),
+                             chat_id=TELEGRAM_CHAT_ID, disable_web_page_preview=True)
+    except Exception as e:
+        print(f'[팀 전용] 운영자 봇 줄 실패(무시): {str(e)[:80]}')
+
+
+def _team_snippet(snips) -> str:
+    """「팀 요약」(설계 §2-1 ⑤) — 한 기사에 팀 검색어들이 준 네이버 요약을 처음 본 순서로, 같은 글은 한 번만, 공백 하나로 이어
+    TEAM_SNIPPET_MAX자에서 자른 글. 관문 낱말 확인(T3)·저장(screen_text, T6)·탐침 도구가 모두 이 함수로 만든다."""
+    seen, out = set(), []
+    for s in snips or []:
+        s = _ws(s)
+        if s and s not in seen:
+            seen.add(s)
+            out.append(s)
+    return ' '.join(out)[:TEAM_SNIPPET_MAX]
+
+
+def _team_naver_search(term: str, display: int = 30, start: int = 1) -> list:
+    """네이버 뉴스 검색 최신 30건(sort=date) → [{'title','url','source','published_at','snippet'}]. 실패는 raise(검색어 단위로
+    건너뛴다). url·source 고르는 규칙은 crawl_naver_news와 같다(n.news.naver.com 우선). display·start는 탐침 도구
+    (tools_team_collect_probe.py — 7일치를 넘겨 보는 검색어 등록 조건)만 바꾼다 — 운영은 기본값(최신 30건)."""
+    res = requests.get('https://openapi.naver.com/v1/search/news.json',
+                       headers={'X-Naver-Client-Id': NAVER_CLIENT_ID, 'X-Naver-Client-Secret': NAVER_CLIENT_SECRET},
+                       params={'query': term, 'display': display, 'start': start, 'sort': 'date'}, timeout=10)
+    res.raise_for_status()
+    out = []
+    for art in (res.json() or {}).get('items', []):
+        naver_link = art.get('link', '') or ''
+        origin = art.get('originallink', '') or ''
+        out.append({'title': _strip_html_tags(art.get('title', '')),
+                    'url': naver_link if 'naver.com' in naver_link else (origin or naver_link),
+                    'source': _domain_source(origin or naver_link),
+                    'published_at': _naver_pubdate_to_iso(art.get('pubDate', '')),
+                    'snippet': _strip_html_tags(art.get('description', ''))})
+    return out
+
+
+def team_only_candidates(raw_by_term: list, oids, now=None) -> list:
+    """T2(AI 0) — 검색어별 결과 목록들 → 후보 [{'title','url','source','published_at','oid','snips'}](처음 본 순서).
+    제목 8자↑ · is_sports_noise 아님 · 매체 조건(source_allowed — 번호를 못 읽으면 버림) · 발행 30분 지남 ∧ 24시간 안 →
+    같은 url은 요약을 모으고 → (매체 거름 **뒤에**) 같은 제목은 처음 것만. 탐침 도구가 같은 함수를 쓴다."""
+    now = now or datetime.now(KST)
+    by_url = {}
+    for arts in raw_by_term or []:
+        for a in arts or []:
+            title, url = a.get('title') or '', a.get('url') or ''
+            if len(title) < 8 or not url or is_sports_noise(title, url):
+                continue
+            if not urgency_rules.source_allowed(url, oids):
+                continue
+            pub = _parse_ts(a.get('published_at'))
+            if pub is None:
+                continue
+            age = now - pub
+            if age < timedelta(minutes=TEAM_ONLY_MIN_AGE_MIN) or age > timedelta(hours=TEAM_ONLY_MAX_AGE_H):
+                continue
+            c = by_url.get(url)
+            if c is None:
+                c = by_url[url] = {'title': title, 'url': url, 'source': a.get('source') or '',
+                                   'published_at': a.get('published_at'), 'oid': urgency_rules.press_oid(url),
+                                   'snips': []}
+            c['snips'].append(a.get('snippet') or '')
+    out, titles = [], set()
+    for c in by_url.values():
+        if c['title'] in titles:
+            continue
+        titles.add(c['title'])
+        out.append(c)
+    return out
+
+
+def team_gate_rules(team_id, setting: dict) -> list:
+    """관문 규칙(설계 §2-1 ②) — 설정 gate_rule_ids 중 이번 실행에 켜져 있고(형식 검사 통과) 그 팀 것이며 문장 조건이 있는 규칙
+    (설정에 적힌 순서). 규칙 표 조회가 실패한 실행이면 [](저장하지 않는다)."""
+    valid = {r.get('id'): r for r in load_team_urgency_rules().get(team_id) or []}
+    out = []
+    for rid in (setting or {}).get('gate_rule_ids') or []:
+        r = valid.get(rid)
+        if r is not None and r.get('team_id') == team_id and urgency_rules.has_sentence(r):
+            out.append(r)
+    return out
+
+
+def team_gate_hits(gates: list, title: str, snippet: str) -> list:
+    """T3 — 그 기사(제목 + 팀 요약)에 낱말이 걸린 관문 규칙들. 낱말 대조 글은 판정 단계와 같은 rule_input_text(screen_text, None)."""
+    text = urgency_rules.rule_input_text(snippet, None) or ''
+    return [g for g in gates if urgency_rules.match_urgency_rules([g], title, text)]
+
+
+def _team_only_day_count(team_id) -> int:
+    """오늘(KST) 그 팀의 팀 전용 저장 수 — team_candidate_log saved=true ∧ seen_at ≥ 오늘 0시(처음 본 날로 센다 — 낱말을 더한 뒤
+    며칠 전에 처음 본 기사가 저장되면 그날 몫에 안 들어간다, 상한 용도라 받아들임). 실패는 raise."""
+    start = datetime.now(KST).replace(hour=0, minute=0, second=0, microsecond=0).astimezone(timezone.utc).isoformat()
+    data = _db_retry(lambda: sb.table('team_candidate_log').select('url').eq('team_id', team_id).eq('saved', True)
+                     .gte('seen_at', start).limit(TEAM_ONLY_DAY_MAX + 1).execute(), 'team_candidate_log').data or []
+    return len(data)
+
+
+def _team_only_cap_alert(n_teams: int) -> None:
+    """상한에 걸려 저장하지 않은 기사가 있으면 운영자 봇 하루 한 줄(보낸 뒤에만 app_config 표시). 실패는 삼킨다."""
+    try:
+        today = datetime.now(KST).strftime('%Y-%m-%d')
+        mk = sb.table('app_config').select('value').eq('key', _TEAM_ONLY_CAP_MARK).execute().data or []
+        if mk and str(mk[0].get('value') or '') == today:
+            return
+        ok = notify.send_telegram(f'⚠️ 팀 전용 수집 — 저장 상한(실행당 {TEAM_ONLY_RUN_MAX}건·팀당 하루 {TEAM_ONLY_DAY_MAX}건)에 '
+                                  f'걸려 오늘 저장하지 않은 기사가 있습니다({n_teams}팀). 관문 낱말이 너무 넓은지 확인해 주세요.',
+                                  chat_id=TELEGRAM_CHAT_ID)
+        if ok:
+            _db_retry(lambda: sb.table('app_config').upsert({'key': _TEAM_ONLY_CAP_MARK, 'value': today},
+                                                            on_conflict='key').execute(), 'app_config')
+    except Exception as e:
+        print(f'[팀 전용] 상한 알림 실패(무시): {str(e)[:80]}')
+
+
+def _team_only_one(team_id, setting: dict, terms: list, t0: float, room: int) -> dict:
+    """한 팀의 T1~T7. 반환 {'cand','gate','saved','capped','fail_terms','skipped'} — 로그·꼬리용 건수만."""
+    st = {'cand': 0, 'gate': 0, 'saved': 0, 'capped': 0, 'fail_terms': 0, 'skipped': 0}
+    oids = setting.get('source_oids')
+    # T1 — 검색어별 최신 30건
+    raw = []
+    for term in terms:
+        if time.monotonic() - t0 > TEAM_ONLY_BUDGET_S:
+            st['skipped'] += 1
+            continue
+        try:
+            raw.append(_team_naver_search(term))
+        except Exception:
+            st['fail_terms'] += 1
+        time.sleep(0.3)
+    # T2 — 거름(AI 0)
+    cands = team_only_candidates(raw, oids)
+    st['cand'] = len(cands)
+    if not cands:
+        return st
+    # T3 — 관문 낱말
+    gates = team_gate_rules(team_id, setting)
+    hits = {}
+    for c in cands:
+        c['snippet'] = _team_snippet(c['snips'])
+        h = team_gate_hits(gates, c['title'], c['snippet']) if gates else []
+        if h:
+            hits[c['url']] = h
+    st['gate'] = len(hits)
+    # 후보 기록(없던 것만 — 처음 본 때의 관문 적중) — 측정용, 실패해도 저장은 계속
+    log_rows = [{'team_id': team_id, 'url': c['url'], 'title': c['title'], 'snippet': c['snippet'], 'oid': c['oid'],
+                 'published_at': c['published_at'], 'gate_hit': c['url'] in hits} for c in cands]
+    _, err = _upsert_rows('team_candidate_log', log_rows, 500, on_conflict='team_id,url', ignore_duplicates=True)
+    if err:
+        print(f'[팀 전용] 팀 {team_id} 후보 기록 일부 실패(무시): {err}')
+    gated = [c for c in cands if c['url'] in hits]
+    if not gated:
+        return st
+    # T4 — 이미 있는 기사(url·제목, 지운 기사 포함 — 설계 §2-3)
+    ku, kt = news_known.known_or_full(sb, gated, include_deleted=True, label='팀 전용')
+    gated = [c for c in gated if c['url'] not in ku]
+    same_title = sorted({c['title'] for c in gated if c['title'] in kt})
+    if same_title:
+        live, deleted = news_known.title_matches(sb, same_title)
+        keep = []
+        for c in gated:
+            if c['title'] not in kt:
+                keep.append(c)
+            elif c['title'] in deleted:
+                continue                         # 운영자가 지운 기사와 같은 제목 — 공통과 같은 규칙
+            elif any(urgency_rules.source_allowed(u, oids) for u in live.get(c['title'], [])):
+                continue                         # 그 기존 행으로 팀이 받는다(공통 행이면 팀 규칙이 이미 걸렸다)
+            else:
+                keep.append(c)                   # 17곳 밖 매체가 먼저 받아 쓴 기사의 17곳 원문을 살린다
+        gated = keep
+    if not gated:
+        return st
+    # 상한 — 실행당(전 팀 합 room)·팀당 하루
+    allow = min(room, max(0, TEAM_ONLY_DAY_MAX - _team_only_day_count(team_id)))
+    if len(gated) > allow:
+        st['capped'] = len(gated) - allow
+        gated = gated[:allow]
+    # T5 — 본문(저장은 BODY_STORE_MAX, 전문 앞부분은 _FULL_BODIES — 요약 줄 #298)
+    now_iso = datetime.now(KST).isoformat()
+    rows = []
+    for c in gated:
+        if time.monotonic() - t0 > TEAM_ONLY_BUDGET_S:
+            st['skipped'] += 1
+            continue
+        content = None
+        try:
+            full, _adate = fetch_article_body(c['url'], c['source'])
+            body = (full or '')[:BODY_STORE_MAX]
+            if body and len(body.strip()) >= 100:
+                content = body
+                _FULL_BODIES[c['url']] = full[:news_summary.SUMMARY_INPUT_MAX]
+        except Exception:
+            pass                                 # 본문 없이 저장 — 판정은 본문 대기(wait_body) 뒤 요약으로
+        # ★ 모든 행의 키 집합 동일(#82) ★
+        rows.append({'title': c['title'], 'source': c['source'], 'category': detect_category(c['title']), 'url': c['url'],
+                     'is_read': False, 'published_at': c['published_at'], 'content': content,
+                     'content_fetched_at': now_iso, 'origin': 'team', 'urgency': '참고', 'screen_text': c['snippet']})
+        time.sleep(1)
+    if not rows:
+        return st
+    # T6 — news_feed(origin='team', 공통 판정 호출 없음). ignore_duplicates — 동시 실행이 먼저 넣은 url은 응답에 없다
+    inserted = _db_retry(lambda: sb.table('news_feed').upsert(rows, on_conflict='url', ignore_duplicates=True).execute(),
+                         'news_feed').data or []
+    ids = {r.get('url'): r.get('id') for r in inserted if isinstance(r, dict) and r.get('id') and r.get('url')}
+    if not ids:
+        return st
+    # T7 — 관문 규칙 판정 대기 행(requested_by null = 수집 경로 → 다음 실행 판정 뒤 'late' 후보). 본문 없으면 wait_body
+    content_of = {r['url']: r['content'] for r in rows}
+    vrows = []
+    for url, nid in ids.items():
+        status = 'pending' if _sentence_body(content_of.get(url)) else 'wait_body'
+        for g in hits.get(url, []):
+            vrows.append(dict(_verdict_row(g['id'], _rev_of(g), team_id, status), news_id=nid))
+    saved, err = _upsert_rows('urgency_rule_verdicts', vrows, SENTENCE_CHUNK,
+                              on_conflict='rule_id,sentence_rev,news_id', ignore_duplicates=True)
+    ok_keys = {(r['rule_id'], r['news_id']) for r in saved}
+    want = {}
+    for r in vrows:
+        want.setdefault(r['news_id'], set()).add(r['rule_id'])
+    bad = sorted(nid for nid, rids in want.items() if not all((rid, nid) in ok_keys for rid in rids))
+    if bad:
+        # 대기 행이 없으면 판정도 알림도 없는 기사가 뉴스 표에만 남는다 — 이번에 넣은 행을 지워 다음 실행에서 다시(deleted_news에는
+        # 남기지 않는다: 운영자 삭제가 아니라 다시 받아야 할 기사다)
+        print(f'[팀 전용] 팀 {team_id} 판정 대기 행 {len(bad)}건 저장 실패 — 그 기사 행을 지움(다음 실행에서 다시): {err}')
+        try:
+            _db_retry(lambda: sb.table('news_feed').delete().in_('id', bad).eq('origin', 'team').execute(), 'news_feed')
+        except Exception as e:
+            _AUD_STATS['오류'] += 1
+            print(f'[팀 전용] 기사 행 지우기 실패 — 판정 없는 팀 전용 행이 남음(운영자 확인): {str(e)[:80]}')
+    kept = [u for u, nid in ids.items() if nid not in set(bad)]
+    st['saved'] = len(kept)
+    if kept:
+        try:
+            _db_retry(lambda: sb.table('team_candidate_log').update({'saved': True}).eq('team_id', team_id)
+                      .in_('url', kept).execute(), 'team_candidate_log')
+        except Exception as e:
+            print(f'[팀 전용] 팀 {team_id} 저장 표시 실패(무시 — 하루 상한 셈만 덜 된다): {str(e)[:80]}')
+    return st
+
+
+def collect_team_only() -> dict:
+    """팀 전용 경로(설계 §1 T1~T7·§4-2 ⑩) — main의 'late' 뒤·heartbeat 앞. 설정에 search_terms가 있는 팀만, 전체 예산
+    TEAM_ONLY_BUDGET_S초. 팀 전용 행에는 save_team_rule_rows를 돌리지 않는다(팀 행은 관문 규칙의 참 판정으로만 — 다음 실행).
+    **어떤 예외도 밖으로 던지지 않는다**(fail-open — 그 팀만 오류 수 +1). 반환 = 합계(로그·heartbeat 꼬리)."""
+    total = {'teams': 0, 'cand': 0, 'gate': 0, 'saved': 0, 'capped': 0, 'fail_terms': 0, 'skipped': 0}
+    try:
+        settings = load_team_news_settings()
+        plan, n_terms = [], 0
+        for tid in sorted(settings):
+            terms = settings[tid].get('search_terms')[:TEAM_ONLY_TERMS_PER_TEAM]
+            terms = terms[:max(0, TEAM_ONLY_TERMS_TOTAL - n_terms)]
+            if terms:
+                plan.append((tid, settings[tid], terms))
+                n_terms += len(terms)
+        if not plan:
+            return {}
+        if not (NAVER_CLIENT_ID and NAVER_CLIENT_SECRET):
+            print('[팀 전용] 네이버 키 없음 — 건너뜀')
+            return {}
+        t0 = time.monotonic()
+        load_team_urgency_rules()
+        capped_teams = 0
+        for tid, s, terms in plan:
+            try:
+                r = _team_only_one(tid, s, terms, t0, max(0, TEAM_ONLY_RUN_MAX - total['saved']))
+            except Exception as e:
+                _AUD_STATS['오류'] += 1
+                print(f'[팀 전용] 팀 {tid} 실패(무시 — 다음 실행에서 다시): {str(e)[:120]}')
+                continue
+            total['teams'] += 1
+            for k in r:
+                total[k] += r[k]
+            capped_teams += 1 if r.get('capped') else 0
+        print(f"[팀 전용] {total['teams']}팀 · 검색어 {n_terms}개(실패 {total['fail_terms']}) · 후보 {total['cand']} · "
+              f"관문 {total['gate']} · 저장 {total['saved']}" + (f" · 상한 {total['capped']}" if total['capped'] else '')
+              + (f" · 시간 예산 넘어 남김 {total['skipped']}" if total['skipped'] else ''))
+        if capped_teams:
+            _team_only_cap_alert(capped_teams)
+    except Exception as e:
+        _AUD_STATS['오류'] += 1
+        print(f'[팀 전용] 실패(무시): {str(e)[:120]}')
+    finally:
+        _team_cand_cleanup()
+    _TEAMONLY_STATS.update(total)
+    return total
+
+
+def _team_cand_cleanup() -> None:
+    """team_candidate_log 30일 넘은 행 지우기 — 하루 한 번(KST 04:00~04:09 실행에서만, 상태 표 없이). 실패는 삼킨다."""
+    now = datetime.now(KST)
+    if now.hour != 4 or now.minute >= 10:
+        return
+    try:
+        cut = (datetime.now(timezone.utc) - timedelta(days=TEAM_CAND_KEEP_DAYS)).isoformat()
+        sb.table('team_candidate_log').delete().lt('seen_at', cut).execute()
+    except Exception as e:
+        print(f'[팀 전용] 후보 기록 정리 실패(무시): {str(e)[:80]}')
+
+
+def teamonly_note() -> str:
+    """heartbeat 메모 꼬리 ' teamonly=후보N/저장M' — 이번 실행에 팀 전용 경로가 돈 팀이 있을 때만(없으면 '' = 종전 메모)."""
+    s = _TEAMONLY_STATS
+    if not s.get('teams'):
+        return ''
+    return f" teamonly=후보{s.get('cand', 0)}/저장{s.get('saved', 0)}"
 
 
 def is_within_24h(item, cutoff_24h=None) -> bool:
@@ -6050,6 +6495,8 @@ def _restore_unit_rows(items: list) -> tuple:
     if not units:
         return 0, ''
     load_team_urgency_rules()
+    if any(u['kind'] == 't' for u in units.values()):
+        load_team_news_settings()            # 팀 설정 사본(#342) — 매체 조건·own 모드(_unit_level_x)
     rules_by_id = _TEAM_RULES_ENABLED or {}
     need = sorted({t for u in units.values() for t in u['team_ids']})
     trows = {}
@@ -6061,7 +6508,8 @@ def _restore_unit_rows(items: list) -> tuple:
     queued, err = 0, ''
     for aud in sorted(units):
         u = units[aud]
-        pick = [it for it in items if _unit_level(u, '긴급', trows.get(it['id']), rules_by_id, alert=True)[0] == '긴급']
+        pick = [it for it in items
+                if _unit_level_x(u, '긴급', trows.get(it['id']), rules_by_id, it.get('url'), alert=True)[0] == '긴급']
         if not pick:
             continue
         logs = [{'audience': aud, 'channel': '긴급', 'news_id': it['id'], 'article_title': it.get('title') or '',
@@ -6216,6 +6664,18 @@ def _audience_prepare(stage: str, new_items, cutoff_24h) -> dict:
         if _TEAM_RULES_ENABLED is None:
             print('[팀 알림] 규칙 조회 실패 — 이번 실행 팀 등급은 공통값으로')
         rules_by_id = _TEAM_RULES_ENABLED or {}
+    # ③-1 팀 설정(#342) — 팀 단위가 있을 때만 읽는다(실행당 한 번). own 모드 팀이 있는데 규칙을 못 쓰면 그 팀은 이번 실행 기사를
+    #      전부 못 받는다(따르는 팀은 공통값으로 받는다) — 조용히 지나가지 않게 오류 수에 넣는다(설계 §4-2 ⑦)
+    if any(u['kind'] == 't' for u in units.values()):
+        load_team_news_settings()
+        own = sorted({_team_of_unit(u) for u in units.values() if _is_own_unit(u)})
+        if own:
+            loaded = load_team_urgency_rules()
+            miss = [t for t in own if _TEAM_RULES_ENABLED is None
+                    or (t not in loaded and any(r.get('team_id') == t for r in _TEAM_RULES_ENABLED.values()))]
+            if miss:
+                _AUD_STATS['오류'] += 1
+                print(f'[팀 알림] own 모드 {len(miss)}팀 규칙을 이번 실행에 못 씀(조회 실패·형식 오류) — 그 팀은 이번 실행 기사 없음')
     team_names = {t.get('id'): t.get('name') for t in (teams or [])}
 
     # ④ 'late' 후보 — 기사 읽기에 성공한 뒤에만 _LATE_ALERT_PAIRS를 비운다(R5). R2: 판정 행이 기사 저장 직후 생긴 것만
@@ -6239,8 +6699,9 @@ def _audience_prepare(stage: str, new_items, cutoff_24h) -> dict:
                 if ok:
                     late_ok[(t, nid)] = ok
         rows.sort(key=lambda n: (str(n.get('created_at') or ''), str(n.get('id') or '')), reverse=True)   # 최신 = 대표
-        cands = [n for n in rows if n.get('id') and n.get('url') and not n.get('origin') and is_within_24h(n, cut)
-                 and any((t, n['id']) in late_ok for t in pairs)]
+        # origin: 없음(공통 경로) 또는 'team'(팀 전용 #342 — _aud_trip이 그 팀 't' 단위에서만 후보로 쓴다). 'issuemap'은 아니다(#236)
+        cands = [n for n in rows if n.get('id') and n.get('url') and (not n.get('origin') or n.get('origin') == 'team')
+                 and is_within_24h(n, cut) and any((t, n['id']) in late_ok for t in pairs)]
         if not cands:
             return empty
         nid_of = {n['url']: n['id'] for n in cands}
@@ -6315,22 +6776,45 @@ def _aud_window(ctx: dict) -> list:
     return ctx['window']
 
 
+def _aud_team_window(ctx: dict) -> list:
+    """팀 전용 기사 비교군(#342, 설계 §4-2 ④) — 3일 안 origin='team' 행 + 그 팀 행. 처음 필요할 때 한 번. 기본 창(_aud_window)과
+    따로 두어 그 기사에 팀 행이 있는 팀의 't' 단위 계산에만 덧붙인다(다른 단위·'c' 보통 기준·복사 판정·리마인드 문턱 불변).
+    실패하면 [](오류 수 +1, 팀 전용 기보도 없이 계산 — #44 '판정이 죽으면 시끄러운 쪽이 안전')."""
+    if ctx.get('twindow') is None:
+        try:
+            cut3 = (datetime.now(KST) - timedelta(days=ALERT_WINDOW_DAYS)).isoformat()
+            tw = _db_retry(lambda: _fetch_pages(lambda: sb.table('news_feed').select(_ALERT_WINDOW_COLS)
+                                                .gte('created_at', cut3).eq('origin', 'team')
+                                                .order('created_at', desc=True).order('id')), 'news_feed')
+            _aud_load_team_rows(ctx, {x.get('id') for x in tw if x.get('id')} - set(ctx['nid_of'].values()))
+            ctx['twindow'] = tw
+        except Exception as e:
+            _AUD_STATS['오류'] += 1
+            print(f'[팀 알림] 팀 전용 비교군 조회 실패 — 팀 전용 기보도 없이 계산: {str(e)[:80]}')
+            ctx['twindow'] = []
+    return ctx['twindow']
+
+
 def _aud_view(ctx: dict, aud: str, u: dict, w: dict):
     k = (aud, w.get('id'))
     if k not in ctx['view']:
-        ctx['view'][k] = _unit_level(u, w.get('urgency'), ctx['trows'].get(w.get('id')), ctx['rules_by_id'],
-                                     alert=False)[0]
+        ctx['view'][k] = _unit_level_x(u, w.get('urgency'), ctx['trows'].get(w.get('id')), ctx['rules_by_id'],
+                                       w.get('url'), alert=False)[0]
     return ctx['view'][k]
 
 
-def _aud_late_team_ok(ctx: dict, team_id, nid, common=None) -> bool:
+def _aud_late_team_ok(ctx: dict, team_id, nid, common=None, own: bool = False) -> bool:
     """R1 — 그 팀의 (참 판정·수집 경로) 문장 규칙이 지금 팀 행을 정했나: 팀 행 source='rule'이고 rule_id가 그 규칙이며,
     그 규칙이 등급을 **스스로 정했다**(set이거나 규칙 등급 > 지금 공통값). min 규칙이 지금 공통값보다 낮거나 같으면 팀 등급은
-    공통값에서 온 것이다 — 수집 뒤 관리자가 공통을 올린 기사가 늦은 판정으로 팀 알림이 되지 않게(E5, 재검토 경미 1)."""
+    공통값에서 온 것이다 — 수집 뒤 관리자가 공통을 올린 기사가 늦은 판정으로 팀 알림이 되지 않게(E5, 재검토 경미 1).
+    own=True(own 모드 팀의 't' 단위 계산, #342 설계 §4-2 ⑤)면 앞 조건만 — own 팀에는 수집 단계에 공통값으로 나간 알림이 없어서
+    min 규칙이 공통 긴급 기사를 뒤늦게 잡았을 때 여기서 안 보내면 영영 안 간다(E5의 예외 — 실장 단위에는 걸지 않는다)."""
     ok = ctx['late_ok'].get((team_id, nid))
     row = (ctx['trows'].get(nid) or {}).get(team_id)
     if not (ok and row and row.get('source') == 'rule' and row.get('rule_id') in ok):
         return False
+    if own:
+        return True
     r = (ctx.get('rules_by_id') or {}).get(row.get('rule_id')) or {}
     if r.get('mode') == 'set':
         return True
@@ -6345,14 +6829,19 @@ def _aud_trip(ctx: dict, aud: str, u: dict, ch: str) -> list:
     if reason:
         raise _AudSkip(reason)
     late, lg, out = ctx['stage'] == 'late', ctx['logged'], []
+    own = _is_own_unit(u)
     for it in ctx['cands']:
         nid = ctx['nid_of'].get(it['url'])
         if not nid or (aud, ch, nid) in lg or (ch == '보통' and (aud, '긴급', nid) in lg):
             continue
-        ok_teams = [t for t in u['team_ids'] if _aud_late_team_ok(ctx, t, nid, it.get('urgency'))] if late else None
+        if it.get('origin') == 'team' and u['kind'] != 't':
+            continue                             # 팀 전용 기사(#342)는 팀 단위에서만 — 실장·공통 단위 계산에는 넘기지 않는다
+        ok_teams = [t for t in u['team_ids'] if _aud_late_team_ok(ctx, t, nid, it.get('urgency'), own=own)] \
+            if late else None
         if late and not ok_teams:
             continue
-        lv, tms = _unit_level(u, it.get('urgency'), ctx['trows'].get(nid), ctx['rules_by_id'], alert=True)
+        lv, tms = _unit_level_x(u, it.get('urgency'), ctx['trows'].get(nid), ctx['rules_by_id'], it.get('url'),
+                                alert=True)
         if lv != ch or (late and not set(tms) & set(ok_teams)):
             continue
         out.append((it, lv, tms))
@@ -6366,6 +6855,14 @@ def _aud_compute(ctx: dict, aud: str, u: dict, ch: str, trip: list) -> dict:
     excl = {it['url'] for it, _, _ in trip}
     keep = _ALERT_CMP[ch]
     rows = [w for w in window if w.get('url') not in excl and _aud_view(ctx, aud, u, w) in keep]
+    tid = _team_of_unit(u)
+    if tid is not None and _team_setting(tid):
+        # 팀 전용 기사(#342, 설계 §4-2 ④) — 그 기사에 이 팀 행이 있을 때만 이 팀 't' 단위의 기보도로 덧붙인다(리마인드 문턱엔 안 넣음)
+        extra = [w for w in _aud_team_window(ctx) if w.get('url') not in excl
+                 and tid in (ctx['trows'].get(w.get('id')) or {}) and _aud_view(ctx, aud, u, w) in keep]
+        if extra:
+            rows = sorted(rows + extra, key=lambda w: (str(w.get('created_at') or ''), str(w.get('id') or '')),
+                          reverse=True)
     prior, prior_at = _prior_entries(rows, excl)
     group_fn, match_fn = ctx['group_fn'], ctx.get('match_fn')
     if (group_fn or match_fn) and time.monotonic() - ctx.get('t0', time.monotonic()) > ALERT_AI_BUDGET_S:
@@ -6438,10 +6935,11 @@ def _audience_channels(ctx: dict, channels: tuple) -> int:
                     continue                     # 후보 없음 — 조용히
                 if stage == 'collect' and aud == 'c':
                     res, mode = _aud_normal_base(ctx), '계산'
-                elif stage == 'collect' and ch == '긴급' and _COMMON_ALERT is not None \
+                elif stage == 'collect' and ch == '긴급' and _COMMON_ALERT is not None and not _no_common_copy(u) \
                         and _aud_same_inputs(ctx, aud, u, ch, trip, _COMMON_ALERT.get('urls')):
                     res, mode = _COMMON_ALERT, '복사'
-                elif stage == 'collect' and ch == '보통' and _aud_same_inputs(ctx, aud, u, ch, trip, _aud_base_urls(ctx)):
+                elif stage == 'collect' and ch == '보통' and not _no_common_copy(u) \
+                        and _aud_same_inputs(ctx, aud, u, ch, trip, _aud_base_urls(ctx)):
                     res, mode = _aud_normal_base(ctx), '복사'
                 else:
                     res, mode = _aud_compute(ctx, aud, u, ch, trip), '계산'
@@ -6451,8 +6949,9 @@ def _audience_channels(ctx: dict, channels: tuple) -> int:
                 known = isinstance(e, _AudSkip)  # 조회 실패는 이미 로그·오류 수에 들어갔다
                 if not known:
                     _AUD_STATS['오류'] += 1
-                if stage == 'collect' and ch == '긴급' and _COMMON_ALERT is not None:
-                    # #44 '판정이 죽으면 시끄러운 쪽이 안전' — 그 단위에 공통 결과를 복사한다(표시 없음, 기록은 '[대체]')
+                if stage == 'collect' and ch == '긴급' and _COMMON_ALERT is not None and not _no_common_copy(u):
+                    # #44 '판정이 죽으면 시끄러운 쪽이 안전' — 그 단위에 공통 결과를 복사한다(표시 없음, 기록은 '[대체]').
+                    # own 모드·매체 조건이 있는 팀 단위(#342)는 공통 결과가 그 팀의 선택(안 받음)을 어기므로 대체하지 않고 건너뛴다
                     if not known:
                         print(f'[팀 알림] {aud} {ch} 판정 오류 → 공통 결과로 대체: {str(e)[:80]}')
                     try:
@@ -6510,6 +7009,8 @@ def _audience_channels(ctx: dict, channels: tuple) -> int:
                 print(f'[팀 알림] {aud} {ch} 기록 {len(qrows) - n_in}건은 들어갔으나 큐 적재 실패 — 이 기사들은 다시 가지 않음')
             queued += done.get(ch, 0)
             _AUD_STATS[ch] += done.get(ch, 0)
+            if n_in:
+                _team_only_echo(u, qitems)       # 팀 전용 기사가 들었으면 운영자 봇 한 줄(#342, ops_echo_until까지)
             print(f'[팀 알림] {aud} {ch} 후보 {n_cand} → 보냄 {n_in}(리마인드 {r_n})·억제 {n_sup}·묶음 {n_mrg} ({mode})'
                   f' · AI {ctx["ai"][0] - a0}회')
         ai_n = ctx['ai'][0] - ai0
@@ -6667,10 +7168,15 @@ def main():
     urgency_v2_daily_notice(_URGENCY_GRADER_LAST[0] or URGENCY_GRADER_DEFAULT)
     propagate_restore_alert()
 
+    # ── 팀 전용 수집 (#342) ── 'late' **뒤**·heartbeat 앞 — 기존 단계는 하나도 뒤로 밀리지 않는다. 설정에 검색어가 있는 팀만
+    #    (없으면 설정 조회 1번으로 끝), 전체 60초 예산, fail-open. 저장한 기사는 다음 실행의 문장 판정 → 'late'로만 알림이 된다.
+    collect_team_only()
+
     # ── 크롤러 heartbeat ── (check_news_health가 '크롤러 정상 vs 고장' 구분에 사용)
     # 신규 0건이어도 '크롤러는 돌았다'를 기록 → 주말 등 '뉴스 없음' 오경보 방지. 실패해도 무시.
     # 받는 단위가 있으면 끝에 ' team=긴급N/보통M/오류K'(#252 — 운영 상태 탭이 메모를 그대로 보여 준다, 없으면 종전 그대로)
-    sb_heartbeat(sb, 'last_crawl_run', f'new={len(new_items)} total={len(all_items)}' + audience_note())
+    # 팀 전용 경로가 돈 팀이 있으면 ' teamonly=후보N/저장M'(#342, 없으면 종전 그대로)
+    sb_heartbeat(sb, 'last_crawl_run', f'new={len(new_items)} total={len(all_items)}' + audience_note() + teamonly_note())
 
     # ── 이슈맵 자동 제안 파이프 (2026-08-26, P4) ──
     # fail-open 격리: 제안 파이프의 어떤 실패도 크롤러 본연의 수집·통지에 영향을 주면 안 된다.

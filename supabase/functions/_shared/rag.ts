@@ -1251,6 +1251,7 @@ async function fetchLawTrackContext(sb: SupabaseClient, meta?: SearchMeta): Prom
 // 저변별력 단어가 살아남아 엉뚱한 기사를 끌어온다(app.js와 동일 원칙).
 const extractNewsKeywords: (text: string) => string[] = RagCore.extractNewsKeywords;   // 뉴스 전용 키워드(법령용과 분리) — rag_core.js
 
+const NEWS_NOT_TEAM = 'origin.is.null,origin.neq.team';   // news_feed.origin이 'team'이 아닌 행(neq 혼자는 null 행을 떨어뜨린다, #342)
 interface NewsRow { title: string; source?: string; published_at?: string; content?: string; event?: string | null }
 // 채점·같은 사건 빼기·최소 관련도(#309) — app.js fetchRecentNewsContext와 같은 함수(rag_core.js 한 곳)
 const rankNewsCandidates: (kws: string[], rows: NewsRow[]) => { picked: NewsRow[]; words: string[]; rare: string | null } = RagCore.rankNewsCandidates;
@@ -1258,8 +1259,9 @@ const rankNewsCandidates: (kws: string[], rows: NewsRow[]) => { picked: NewsRow[
 async function buildNewsContext(sb: SupabaseClient, query: string, meta?: SearchMeta): Promise<{ text: string; sources: string[] }> {
   try {
     const cutoff = new Date(Date.now() - 60 * 86400 * 1000).toISOString().slice(0, 10);   // 최근 60일
+    // 팀 전용 기사(origin='team', #342)는 그 팀 텔레그램에만 — service_role이라 RLS가 안 거르므로 여기서 뺀다(or 두 개 = AND)
     const listP = sb.from('news_feed').select('title, source, published_at')
-      .or('published_at.gte.' + cutoff + ',locked.eq.true')
+      .or('published_at.gte.' + cutoff + ',locked.eq.true').or(NEWS_NOT_TEAM)
       .not('title', 'ilike', '[업데이트]%')
       .order('published_at', { ascending: false }).limit(30)
       .then((r) => (r.data || []) as NewsRow[]).catch(() => [] as NewsRow[]);
@@ -1275,11 +1277,11 @@ async function buildNewsContext(sb: SupabaseClient, query: string, meta?: Search
       const t0n = performance.now();
       const note = (fn: string, r: RpcResult) => { if (meta) meta.push({ fn, ms: Math.round(performance.now() - t0n), rows: Array.isArray(r?.data) ? (r!.data as unknown[]).length : null, error: r?.error ? (r.error.code || r.error.message || 'error') : null }); };
       qs.push(sb.from('news_feed').select('title, source, published_at, content, event')
-        .or('published_at.gte.' + cutoff + ',locked.eq.true')
+        .or('published_at.gte.' + cutoff + ',locked.eq.true').or(NEWS_NOT_TEAM)
         .ilike('title', '%' + esc + '%').order('published_at', { ascending: false }).limit(10)
         .then((r) => { note('news_title_ilike', r); return (r.data || []) as NewsRow[]; }).catch(() => [] as NewsRow[]));
       qs.push(sb.from('news_feed').select('title, source, published_at, content, event')
-        .or('published_at.gte.' + cutoff + ',locked.eq.true')
+        .or('published_at.gte.' + cutoff + ',locked.eq.true').or(NEWS_NOT_TEAM)
         .ilike('content', '%' + esc + '%').not('content', 'is', null)
         .order('published_at', { ascending: false }).limit(10)
         .then((r) => { note('news_content_ilike', r); return (r.data || []) as NewsRow[]; }).catch(() => [] as NewsRow[]));

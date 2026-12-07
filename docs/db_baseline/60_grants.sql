@@ -325,6 +325,9 @@ revoke all on public.system_status from public, anon, authenticated, service_rol
 grant DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE on public.system_status to authenticated;
 grant DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE on public.system_status to service_role;
 
+revoke all on public.team_candidate_log from public, anon, authenticated, service_role;
+grant DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE on public.team_candidate_log to service_role;
+
 revoke all on public.team_criteria from public, anon, authenticated, service_role;
 grant DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE on public.team_criteria to service_role;
 grant INSERT (team_id, criteria, keywords, examples) on public.team_criteria to authenticated;
@@ -377,6 +380,9 @@ grant UPDATE (status, applied_rev) on public.team_grading_trials to authenticate
 revoke all on sequence public.team_grading_trials_id_seq from public, anon, authenticated, service_role;
 grant SELECT, USAGE on sequence public.team_grading_trials_id_seq to authenticated;
 grant SELECT, USAGE on sequence public.team_grading_trials_id_seq to service_role;
+
+revoke all on public.team_news_settings from public, anon, authenticated, service_role;
+grant DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE on public.team_news_settings to service_role;
 
 revoke all on public.team_urgency from public, anon, authenticated, service_role;
 grant DELETE, INSERT, SELECT, UPDATE on public.team_urgency to authenticated;

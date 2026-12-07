@@ -144,6 +144,39 @@
     return { level: top, teams: effs.filter(function (e) { return e[1] === top; }).map(function (e) { return e[0]; }) };
   }
 
+  // ── 팀만 받기(own 모드)·매체 조건(#342, 2026-12-07, 설계 local_docs/마케팅전략팀_설계_261207.md §4-1 — Fable 재검토) ──
+  // Python urgency_rules.py의 team_view_level_mode·alert_team_level_mode·press_oid·source_allowed와 같은 규칙
+  // (케이스 urgency_team_cases.json). own = 그 팀 자신의 것(human·유효한 rule·ai 행)이 없으면 '참고'.
+  // mode가 'own'이 아니면 기존 함수와 같은 값. 기존 함수 계약은 그대로(함수 추가만 — 사내판 감시 대상).
+  function teamViewLevelMode(commonLevel, teamRow, rulesById, mode) {
+    const eff = effectiveTeamUrgency(commonLevel, teamRow, rulesById);
+    if (mode === 'own' && eff.source === 'common') return '참고';
+    return eff.level;
+  }
+
+  function alertTeamLevelMode(commonLevel, teamRow, rulesById, mode) {
+    if (mode === 'own' && effectiveTeamUrgency(commonLevel, teamRow, rulesById).source === 'common') return '참고';
+    return alertTeamLevel(commonLevel, teamRow, rulesById);
+  }
+
+  // 네이버 뉴스 주소 n.news.naver.com/mnews/article/<oid>/<aid>, m.entertain.naver.com/article/<oid>/<aid>, 옛 꼴 ?oid=<oid>
+  const NAVER_ARTICLE_RE = /^https?:\/\/(?:[a-z0-9-]+\.)*naver\.com\/(?:mnews\/)?article\/(\d{3})\/\d+/i;
+  const NAVER_OID_Q_RE = /^https?:\/\/(?:[a-z0-9-]+\.)*naver\.com\/[^#]*[?&]oid=(\d{3})(?:&|#|$)/i;
+
+  // → 세 자리 글자 또는 null
+  function pressOid(url) {
+    if (typeof url !== 'string') return null;
+    const m = NAVER_ARTICLE_RE.exec(url) || NAVER_OID_Q_RE.exec(url);
+    return m ? m[1] : null;
+  }
+
+  // oids가 비었으면(null·빈 배열) true, 아니면 pressOid(url)이 그 안에 있을 때만 true(번호를 못 읽으면 false)
+  function sourceAllowed(url, oids) {
+    if (!Array.isArray(oids) || !oids.length) return true;
+    const o = pressOid(url);
+    return o !== null && oids.indexOf(o) !== -1;
+  }
+
   // ── 문장 조건(#251, 2026-09-27, 설계안 §10-2 — Fable 재검토) ──────────────────────────────────
   // Python urgency_rules.py의 has_sentence·sentence_verdict·sentence_candidates·sentence_filtered_rules·
   // team_rule_decision_judged·verdict_map과 같은 규칙(케이스 urgency_team_cases.json). 판정은 크롤러(Haiku)만 하고
@@ -243,6 +276,8 @@
     sentenceFilteredRules: sentenceFilteredRules, teamRuleDecisionJudged: teamRuleDecisionJudged,
     verdictMap: verdictMap,
     minLevel: minLevel, alertTeamLevel: alertTeamLevel, alertDivisionLevel: alertDivisionLevel,
+    teamViewLevelMode: teamViewLevelMode, alertTeamLevelMode: alertTeamLevelMode,
+    pressOid: pressOid, sourceAllowed: sourceAllowed,
   };
   root.UrgencyRules = UrgencyRules;
   if (typeof module !== 'undefined' && module.exports) module.exports = UrgencyRules;

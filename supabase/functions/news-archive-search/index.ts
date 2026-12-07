@@ -277,7 +277,9 @@ Deno.serve(async (req) => {
   for (const c of picked) {
     try {
       // url UNIQUE — 이미 있으면 그 행을 쓰고, 없으면 새로 넣는다
-      const { data: exist } = await sb.from('news_feed').select('id').eq('url', c.url).maybeSingle();
+      const { data: exist } = await sb.from('news_feed').select('id,origin').eq('url', c.url).maybeSingle();
+      // 팀 전용 기사(origin='team', #342)는 그 팀 텔레그램에만 — 잠그거나 공개 이슈맵(issue_links 제목)에 잇지 않는다
+      if (exist?.origin === 'team') continue;
       let newsId = exist?.id as string | undefined;
       if (!newsId) {
         if (!c.date || c.date > recentCut) { skippedRecent++; continue; }

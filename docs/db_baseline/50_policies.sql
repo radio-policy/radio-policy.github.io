@@ -215,7 +215,7 @@ create policy news_feed_del on public.news_feed as PERMISSIVE for DELETE to auth
   using (is_admin());
 
 create policy news_feed_sel on public.news_feed as PERMISSIVE for SELECT to anon, authenticated
-  using (true);
+  using ((origin IS DISTINCT FROM 'team'::text));
 
 create policy news_feed_upd_auth on public.news_feed as PERMISSIVE for UPDATE to authenticated
   using (is_approved_user())

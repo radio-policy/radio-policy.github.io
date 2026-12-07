@@ -51,7 +51,7 @@ NODE_SCRIPT = os.path.join(_ROOT, 'tests', 'urgency_audit_node.js')
 KST = timezone(timedelta(hours=9))
 PAGE = 1000
 
-NEWS_COLS = 'id,title,summary,screen_text,importance,urgency,created_at'
+NEWS_COLS = 'id,title,summary,screen_text,importance,urgency,created_at,url'
 RULE_FIELDS = ('id', 'team_id', 'position', 'mode', 'level', 'any_words', 'and_any', 'none_words', 'enabled',
                'sentence', 'sentence_rev')
 ROW_FIELDS = ('news_id', 'team_id', 'urgency', 'source', 'rule_id')
@@ -97,7 +97,7 @@ def common_level(n):
 
 def article_view(n):
     return {'id': n['id'], 'title': n.get('title'), 'summary': n.get('summary'),
-            'screen_text': n.get('screen_text'), 'common': common_level(n)}
+            'screen_text': n.get('screen_text'), 'common': common_level(n), 'url': n.get('url')}
 
 
 def rule_view(r):
@@ -155,6 +155,9 @@ def _queries(n_articles, team_ids, divisions, rulesets):
         q.extend(['dec', i, t] for t in dec_teams)
         q.extend(['cand', i, t] for t in dec_teams)       # 문장 규칙이 없는 팀은 두 쪽 모두 [] — 그것도 대조
         q.extend(['eff', i, t] for t in team_ids)
+        q.extend(['effo', i, t] for t in team_ids)        # #342 own 모드 화면 등급(own이 아니면 eff와 같다 — 케이스 파일)
+        q.extend(['alo', i, t] for t in team_ids)         # #342 own 모드 알림 등급
+        q.append(['oid', i])                              # #342 언론사 번호(press_oid)
         q.extend(['div', i, d] for d in divisions)
     return q
 
@@ -471,6 +474,12 @@ def compute_python(ds):
                                               ur.rule_input_text(a['screen_text'], a['summary']), vmap(q[1])))
         elif kind == 'eff':
             out.append(ur.effective_team_urgency(a['common'], rows_by_news.get(a['id'], {}).get(q[2]), by_id))
+        elif kind == 'effo':
+            out.append(ur.team_view_level_mode(a['common'], rows_by_news.get(a['id'], {}).get(q[2]), by_id, 'own'))
+        elif kind == 'alo':
+            out.append(ur.alert_team_level_mode(a['common'], rows_by_news.get(a['id'], {}).get(q[2]), by_id, 'own'))
+        elif kind == 'oid':
+            out.append(ur.press_oid(a.get('url')))
         elif kind == 'div':
             out.append(ur.division_urgency(a['common'], rows_by_news.get(a['id'], {}), by_id,
                                            divisions.get(q[2], [])))

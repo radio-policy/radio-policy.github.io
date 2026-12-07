@@ -1,5 +1,5 @@
 {
-  "_about": "긴급도 팀 층(#250) 공용 케이스 — Python urgency_rules.py(TestUrgencyTeamLayer)와 JS _shared/urgency_rules.js(node tests/urgency_rules.test.js)가 함께 돈다. rows_by_team의 키는 팀 id 문자열(두 쪽 모두 정수로 바꿔 쓴다). 매처 케이스(urgency_rules_cases.json)와 파일을 나눈 것은 사내판이 그 파일만 복사해 쓰기 때문이다. 문장 조건(#251): sentence_rules(팀 7, 켜진 것만 position·id 순으로 쓴다)·sentence_cases(후보 sentenceCandidates + 판정 반영 teamRuleDecisionJudged)·verdict_map_cases·has_sentence_cases. verdicts 판 번호는 문자열 열쇠. 팀별 알림 등급(#252): min_level_cases(a·b → 낮은 것)·alert_cases(alertTeamLevel — 팀원 수정은 min(팀원값, 공통값))·alert_division_cases(alertDivisionLevel — rows_by_team 키는 위와 같이 문자열).",
+  "_about": "긴급도 팀 층(#250) 공용 케이스 — Python urgency_rules.py(TestUrgencyTeamLayer)와 JS _shared/urgency_rules.js(node tests/urgency_rules.test.js)가 함께 돈다. rows_by_team의 키는 팀 id 문자열(두 쪽 모두 정수로 바꿔 쓴다). 매처 케이스(urgency_rules_cases.json)와 파일을 나눈 것은 사내판이 그 파일만 복사해 쓰기 때문이다. 문장 조건(#251): sentence_rules(팀 7, 켜진 것만 position·id 순으로 쓴다)·sentence_cases(후보 sentenceCandidates + 판정 반영 teamRuleDecisionJudged)·verdict_map_cases·has_sentence_cases. verdicts 판 번호는 문자열 열쇠. 팀별 알림 등급(#252): min_level_cases(a·b → 낮은 것)·alert_cases(alertTeamLevel — 팀원 수정은 min(팀원값, 공통값))·alert_division_cases(alertDivisionLevel — rows_by_team 키는 위와 같이 문자열). 팀만 받기·매체 조건(#342): mode_cases(teamViewLevelMode → expect_view, alertTeamLevelMode → expect_alert; mode가 'own'이 아니면 effective_cases·alert_cases 전부가 기존 함수와 같아야 한다 — 시험이 따로 돈다)·press_oid_cases(pressOid, 못 읽으면 null)·source_allowed_cases(sourceAllowed, oids null·빈 배열 = 조건 없음).",
   "rules": [
     {
       "id": "t1_set_down",
@@ -1306,6 +1306,309 @@
       "rule": {
         "sentence": 3
       },
+      "expect": false
+    }
+  ],
+  "mode_cases": [
+    {
+      "name": "own · 팀 행 없음 → 참고(공통 긴급이어도)",
+      "common": "긴급",
+      "row": null,
+      "mode": "own",
+      "expect_view": "참고",
+      "expect_alert": "참고"
+    },
+    {
+      "name": "own · 꺼진 규칙의 낡은 rule 행 → 참고",
+      "common": "긴급",
+      "row": {
+        "team_id": 1,
+        "urgency": "참고",
+        "source": "rule",
+        "rule_id": "t1_off"
+      },
+      "mode": "own",
+      "expect_view": "참고",
+      "expect_alert": "참고"
+    },
+    {
+      "name": "own · 지워진 규칙의 rule 행 → 참고",
+      "common": "보통",
+      "row": {
+        "team_id": 1,
+        "urgency": "긴급",
+        "source": "rule",
+        "rule_id": "gone_rule"
+      },
+      "mode": "own",
+      "expect_view": "참고",
+      "expect_alert": "참고"
+    },
+    {
+      "name": "own · 다른 팀 규칙을 가리키는 rule 행 → 참고",
+      "common": "긴급",
+      "row": {
+        "team_id": 2,
+        "urgency": "긴급",
+        "source": "rule",
+        "rule_id": "t1_min_up"
+      },
+      "mode": "own",
+      "expect_view": "참고",
+      "expect_alert": "참고"
+    },
+    {
+      "name": "own · set 규칙 행 → 규칙 등급",
+      "common": "긴급",
+      "row": {
+        "team_id": 1,
+        "urgency": "보통",
+        "source": "rule",
+        "rule_id": "t1_set_down"
+      },
+      "mode": "own",
+      "expect_view": "참고",
+      "expect_alert": "참고"
+    },
+    {
+      "name": "own · min 규칙 행(하한 > 공통) → 하한",
+      "common": "보통",
+      "row": {
+        "team_id": 1,
+        "urgency": "보통",
+        "source": "rule",
+        "rule_id": "t1_min_up"
+      },
+      "mode": "own",
+      "expect_view": "긴급",
+      "expect_alert": "긴급"
+    },
+    {
+      "name": "own · min 규칙 행(하한 < 공통) → 공통 긴급 그대로",
+      "common": "긴급",
+      "row": {
+        "team_id": 2,
+        "urgency": "보통",
+        "source": "rule",
+        "rule_id": "t2_min_mid"
+      },
+      "mode": "own",
+      "expect_view": "긴급",
+      "expect_alert": "긴급"
+    },
+    {
+      "name": "own · min 규칙 행(공통 참고) → 하한 보통",
+      "common": "참고",
+      "row": {
+        "team_id": 2,
+        "urgency": "참고",
+        "source": "rule",
+        "rule_id": "t2_min_mid"
+      },
+      "mode": "own",
+      "expect_view": "보통",
+      "expect_alert": "보통"
+    },
+    {
+      "name": "own · 팀원이 올림 → 화면은 올린 값, 알림은 공통값",
+      "common": "보통",
+      "row": {
+        "team_id": 1,
+        "urgency": "긴급",
+        "source": "human",
+        "rule_id": null
+      },
+      "mode": "own",
+      "expect_view": "긴급",
+      "expect_alert": "보통"
+    },
+    {
+      "name": "own · 팀원이 내림 → 둘 다 내린 값",
+      "common": "긴급",
+      "row": {
+        "team_id": 1,
+        "urgency": "참고",
+        "source": "human",
+        "rule_id": null
+      },
+      "mode": "own",
+      "expect_view": "참고",
+      "expect_alert": "참고"
+    },
+    {
+      "name": "own · 팀원 값이 등급 밖 → 자신의 것 없음 → 참고",
+      "common": "긴급",
+      "row": {
+        "team_id": 1,
+        "urgency": "높음",
+        "source": "human",
+        "rule_id": null
+      },
+      "mode": "own",
+      "expect_view": "참고",
+      "expect_alert": "참고"
+    },
+    {
+      "name": "own · ai 행 → 저장값",
+      "common": "참고",
+      "row": {
+        "team_id": 1,
+        "urgency": "긴급",
+        "source": "ai",
+        "rule_id": null
+      },
+      "mode": "own",
+      "expect_view": "긴급",
+      "expect_alert": "긴급"
+    },
+    {
+      "name": "follow · 팀 행 없음 → 공통값",
+      "common": "긴급",
+      "row": null,
+      "mode": "follow",
+      "expect_view": "긴급",
+      "expect_alert": "긴급"
+    },
+    {
+      "name": "mode 없음 · 팀 행 없음 → 공통값",
+      "common": "보통",
+      "row": null,
+      "mode": null,
+      "expect_view": "보통",
+      "expect_alert": "보통"
+    },
+    {
+      "name": "모르는 mode('OWN') · 팀 행 없음 → 공통값",
+      "common": "긴급",
+      "row": null,
+      "mode": "OWN",
+      "expect_view": "긴급",
+      "expect_alert": "긴급"
+    },
+    {
+      "name": "follow · 팀원이 올림 → 기존 함수와 같음",
+      "common": "보통",
+      "row": {
+        "team_id": 1,
+        "urgency": "긴급",
+        "source": "human",
+        "rule_id": null
+      },
+      "mode": "follow",
+      "expect_view": "긴급",
+      "expect_alert": "보통"
+    },
+    {
+      "name": "mode 없음 · 꺼진 규칙 행 → 공통값",
+      "common": "긴급",
+      "row": {
+        "team_id": 1,
+        "urgency": "참고",
+        "source": "rule",
+        "rule_id": "t1_off"
+      },
+      "mode": null,
+      "expect_view": "긴급",
+      "expect_alert": "긴급"
+    }
+  ],
+  "press_oid_cases": [
+    {
+      "url": "https://n.news.naver.com/mnews/article/023/0003912345?sid=101",
+      "expect": "023"
+    },
+    {
+      "url": "https://n.news.naver.com/article/057/0001234567",
+      "expect": "057"
+    },
+    {
+      "url": "https://m.entertain.naver.com/article/109/0005645537",
+      "expect": "109"
+    },
+    {
+      "url": "HTTPS://N.NEWS.NAVER.COM/mnews/article/015/0005000000",
+      "expect": "015"
+    },
+    {
+      "url": "https://news.naver.com/main/read.naver?mode=LSD&mid=sec&sid1=105&oid=015&aid=0004800000",
+      "expect": "015"
+    },
+    {
+      "url": "https://news.naver.com/main/read.naver?oid=0151&aid=1",
+      "expect": null
+    },
+    {
+      "url": "https://n.news.naver.com/mnews/article/comment/023/0003912345",
+      "expect": null
+    },
+    {
+      "url": "https://n.news.naver.com/mnews/article/0230/123",
+      "expect": null
+    },
+    {
+      "url": "https://www.mbn.co.kr/news/economy/5100000",
+      "expect": null
+    },
+    {
+      "url": "https://example.com/news?oid=023",
+      "expect": null
+    },
+    {
+      "url": "https://example.com/n.news.naver.com/mnews/article/023/1",
+      "expect": null
+    },
+    {
+      "url": "https://naver.com.example.com/mnews/article/023/1",
+      "expect": null
+    },
+    {
+      "url": "",
+      "expect": null
+    },
+    {
+      "url": null,
+      "expect": null
+    }
+  ],
+  "source_allowed_cases": [
+    {
+      "url": "https://www.mbn.co.kr/news/economy/5100000",
+      "oids": null,
+      "expect": true
+    },
+    {
+      "url": "https://www.mbn.co.kr/news/economy/5100000",
+      "oids": [],
+      "expect": true
+    },
+    {
+      "url": "https://n.news.naver.com/mnews/article/023/1",
+      "oids": [
+        "023",
+        "057"
+      ],
+      "expect": true
+    },
+    {
+      "url": "https://n.news.naver.com/mnews/article/366/1",
+      "oids": [
+        "023",
+        "057"
+      ],
+      "expect": false
+    },
+    {
+      "url": "https://www.mbn.co.kr/news/economy/5100000",
+      "oids": [
+        "057"
+      ],
+      "expect": false
+    },
+    {
+      "url": null,
+      "oids": [
+        "057"
+      ],
       "expect": false
     }
   ]

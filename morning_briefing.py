@@ -82,6 +82,7 @@ def fetch_items_with_content() -> list:
         resp = sb.table('news_feed') \
             .select('id,title,source,url,published_at,content,urgency') \
             .gte('published_at', cutoff) \
+            .or_('origin.is.null,origin.neq.team') \
             .not_.is_('content', 'null') \
             .order('published_at', desc=True) \
             .limit(500) \
@@ -114,6 +115,7 @@ def fetch_items_fallback() -> tuple:
         resp = sb.table('news_feed') \
             .select('id,title,source,url,published_at,summary,urgency') \
             .gte('published_at', cutoff) \
+            .or_('origin.is.null,origin.neq.team') \
             .not_.is_('summary', 'null') \
             .order('published_at', desc=True).limit(300).execute()
         items = []
@@ -132,6 +134,7 @@ def fetch_items_fallback() -> tuple:
         resp = sb.table('news_feed') \
             .select('id,title,source,url,published_at,urgency') \
             .gte('published_at', cutoff) \
+            .or_('origin.is.null,origin.neq.team') \
             .order('published_at', desc=True).limit(300).execute()
         items = []
         for it in (resp.data or []):
@@ -184,6 +187,7 @@ def fetch_carryover_items(max_items: int = 40) -> list:
             .select('id,title,source,url,published_at,content,urgency') \
             .gte('published_at', lo).lt('published_at', hi) \
             .eq('urgency', '긴급') \
+            .or_('origin.is.null,origin.neq.team') \
             .order('published_at', desc=True).limit(300).execute()
         rows = [r for r in (resp.data or []) if (r.get('content') or '').strip() and len(r['content'].strip()) > 50]
         if not rows:
@@ -249,6 +253,7 @@ def cluster_briefing_items(items: list, for_date: datetime = None) -> list:
             start = (base - timedelta(hours=72)).isoformat()
             resp = sb.table('news_feed').select('title') \
                 .gte('published_at', start).lt('published_at', end) \
+                .or_('origin.is.null,origin.neq.team') \
                 .order('published_at', desc=True).limit(1000).execute()
             prev_kws = [extract_keywords(r.get('title') or '') for r in (resp.data or [])]
             for rep in reps:

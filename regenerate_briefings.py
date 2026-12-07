@@ -47,6 +47,7 @@ def fetch_day_items(day: datetime) -> list:
             .gte('published_at', start.isoformat()) \
             .lt('published_at', end.isoformat()) \
             .not_.is_('content', 'null') \
+            .or_('origin.is.null,origin.neq.team') \
             .order('published_at', desc=True) \
             .limit(300).execute()
         return [it for it in (resp.data or [])

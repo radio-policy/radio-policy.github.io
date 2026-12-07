@@ -1017,6 +1017,7 @@ class _AudBase(unittest.TestCase):
                    mock.patch.dict(crawler._AUD_CTX, {}, clear=True),
                    mock.patch.dict(crawler._AUD_STATS, {'units': 0, '긴급': 0, '보통': 0, '오류': 0, 'ai': 0}, clear=True),
                    mock.patch.object(crawler, '_COMMON_ALERT', None),
+                   mock.patch.dict(crawler._TEAM_NEWS, {'settings': {}, 'names': {}}, clear=True),  # 팀 설정 없음(#342, 조회 0번)
                    mock.patch.object(crawler, '_URGENCY_RULES', []),          # 규칙은 이미 읽은 것으로(조회 0번)
                    mock.patch.object(crawler, '_TEAM_URGENCY_RULES', {}),
                    mock.patch.object(crawler, '_TEAM_RULES_ENABLED', dict(self.RULES)),

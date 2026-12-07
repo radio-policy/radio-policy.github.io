@@ -569,7 +569,7 @@ class TestOpenPass(_Base):
         self.assertIn('[문장 판정] 대기 처리 — 대기 10건 → 판정 4건(해당 2) · 본문 대기 유지 1건 · 판 바뀜·꺼짐 2건'
                       ' · 낱말 안 걸림 1건 · 실패 확정 2건 · 재시도 0건 · 다음 실행 0건 · 팀 행 +0/~1/-1', log)
         self.assertGreater(crawler._SENTENCE_RUN_COST.get(7, 0), 0)
-        self.assertTrue(all(e['cols'] == 'id,title,screen_text,summary,content,urgency' for e in self._news_selects()))
+        self.assertTrue(all(e['cols'] == 'id,title,screen_text,summary,content,urgency,origin' for e in self._news_selects()))
 
     def test_open_rows_newest_first(self):
         """대기 행은 새것부터 — 지난 기사 요청이 밀려 있어도 이번 실행 새 기사의 대기 행이 창 안에서 먼저 판정된다."""
@@ -921,7 +921,7 @@ class TestOpenPass(_Base):
         sels = self._news_selects()
         self.assertEqual([(e['cols'], [f for f in e['filters'] if f[0] == 'in']) for e in sels],
                          [('id,title,screen_text,summary', [('in', 'id', ['hit', 'miss'])]),
-                          ('id,title,screen_text,summary,content,urgency', [('in', 'id', ['hit'])])],
+                          ('id,title,screen_text,summary,content,urgency,origin', [('in', 'id', ['hit'])])],
                          '본문은 낱말이 걸린 후보만 읽는다')
         self.assertEqual((self.v('hit')['status'], self.v('miss')['status']), ('done', 'stale'))
 

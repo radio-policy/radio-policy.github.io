@@ -602,6 +602,7 @@ def _suggest_from_news(sb, issues, dry):
     rows = sb.table('news_feed') \
         .select('id,title,published_at,urgency') \
         .gte('published_at', since).in_('urgency', ['긴급', '보통']) \
+        .or_('origin.is.null,origin.neq.team') \
         .order('published_at', desc=True).limit(1000).execute().data or []
     rows = [r for r in rows if not _is_digest(r.get('title'))]
     if not rows:

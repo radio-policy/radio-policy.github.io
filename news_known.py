@@ -112,3 +112,20 @@ def screen_cache(sb, urls, criteria_hash: str) -> dict:
     except Exception as e:
         print(f'[선별 캐시] 로드 실패(전량 판정으로 진행): {str(e)[:80]}')
         return {}
+
+
+def title_matches(sb, titles) -> tuple:
+    """팀 전용 수집(#342) T4 — 제목이 같은 기존 기사 → ({제목: [그 제목의 news_feed url…]}, deleted_news에 있는 제목 집합).
+    known()이 「제목이 있다」고 한 후보에만 부른다(평소 0~몇 건). 정확 일치, 창 없음. 실패는 raise(부르는 쪽이 그 실행의
+    팀 전용 저장을 건너뛴다 — 모르는 채 저장하면 지운 기사가 되살아난다)."""
+    titles = sorted({t for t in titles if t})
+    live, deleted = {}, set()
+    for i in range(0, len(titles), 100):
+        part = titles[i:i + 100]
+        for r in sb.table('news_feed').select('title,url').in_('title', part).execute().data or []:
+            if r.get('title') and r.get('url'):
+                live.setdefault(r['title'], []).append(r['url'])
+        for r in sb.table('deleted_news').select('title').in_('title', part).execute().data or []:
+            if r.get('title'):
+                deleted.add(r['title'])
+    return live, deleted

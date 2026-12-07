@@ -84,7 +84,25 @@ T.sentence_cases.forEach(function (c) {
 });
 T.verdict_map_cases.forEach(function (c) { eq('[판정 모음] ' + c.name, UR.verdictMap(c.rows), c.expect); });
 T.has_sentence_cases.forEach(function (c) { eq('[문장 있음] ' + c.name, UR.hasSentence(c.rule), c.expect); });
-eq('NFD 문장 케이스가 실제로 NFD', T.sentence_cases.some(function (c) { return c.title !== c.title.normalize('NFC'); }), true);
+// ── 팀만 받기(own 모드)·매체 조건(#342) — Python tests/test_team_news.py와 같은 파일 ──
+T.mode_cases.forEach(function (c) {
+  eq('[own 화면] ' + c.name, UR.teamViewLevelMode(c.common, c.row, byId, c.mode), c.expect_view);
+  eq('[own 알림] ' + c.name, UR.alertTeamLevelMode(c.common, c.row, byId, c.mode), c.expect_alert);
+});
+// own이 아니면(없음·follow·모르는 값) 기존 함수와 같은 값 — 기존 케이스 전부
+[undefined, null, 'follow', 'OWN', ''].forEach(function (md) {
+  T.effective_cases.forEach(function (c) {
+    eq('[mode ' + md + '=기존 화면] ' + c.name, UR.teamViewLevelMode(c.common, c.row, byId, md), c.expect.level);
+  });
+  T.alert_cases.forEach(function (c) {
+    eq('[mode ' + md + '=기존 알림] ' + c.name, UR.alertTeamLevelMode(c.common, c.row, byId, md), c.expect);
+  });
+});
+T.press_oid_cases.forEach(function (c) { eq('[언론사 번호] ' + c.url, UR.pressOid(c.url), c.expect); });
+T.source_allowed_cases.forEach(function (c) {
+  eq('[매체 허용] ' + c.url + ' ' + JSON.stringify(c.oids), UR.sourceAllowed(c.url, c.oids), c.expect);
+});
+eq('NFD 문장 케이스가 실제로 NFD',T.sentence_cases.some(function (c) { return c.title !== c.title.normalize('NFC'); }), true);
 
 console.log('\n' + (total - fails) + '/' + total + ' 통과');
 if (fails) process.exit(1);

@@ -43,6 +43,7 @@ function runDataset(ds) {
     if (kind === 'max') return UR.maxLevel(q[1], q[2]);
     var a = arts[q[1]];
     if (kind === 'txt') return UR.ruleInputText(a.screen_text, a.summary);
+    if (kind === 'oid') return UR.pressOid(a.url);       // #342
     if (kind === 'dec') {
       return UR.teamRuleDecisionJudged(rulesets[q[2]] || [], a.title,
         UR.ruleInputText(a.screen_text, a.summary), a.common, vmap(q[1]));
@@ -55,6 +56,12 @@ function runDataset(ds) {
     if (kind === 'eff') {
       var row = rows[q[2]];
       return UR.effectiveTeamUrgency(a.common, row === undefined ? null : row, byId);
+    }
+    if (kind === 'effo' || kind === 'alo') {           // #342 own 모드
+      var orow = rows[q[2]];
+      orow = orow === undefined ? null : orow;
+      return kind === 'effo' ? UR.teamViewLevelMode(a.common, orow, byId, 'own')
+        : UR.alertTeamLevelMode(a.common, orow, byId, 'own');
     }
     if (kind === 'div') return UR.divisionUrgency(a.common, rows, byId, divisions[q[2]] || []);
     throw new Error('모르는 질의 종류: ' + kind);
