@@ -5870,11 +5870,13 @@ def _team_naver_search(term: str, display: int = 30, start: int = 1) -> list:
     return out
 
 
-def team_only_candidates(raw_by_term: list, oids, now=None) -> list:
+def team_only_candidates(raw_by_term: list, oids, now=None, max_age_h=None) -> list:
     """T2(AI 0) — 검색어별 결과 목록들 → 후보 [{'title','url','source','published_at','oid','snips'}](처음 본 순서).
     제목 8자↑ · is_sports_noise 아님 · 매체 조건(source_allowed — 번호를 못 읽으면 버림) · 발행 30분 지남 ∧ 24시간 안 →
-    같은 url은 요약을 모으고 → (매체 거름 **뒤에**) 같은 제목은 처음 것만. 탐침 도구가 같은 함수를 쓴다."""
+    같은 url은 요약을 모으고 → (매체 거름 **뒤에**) 같은 제목은 처음 것만. 탐침 도구가 같은 함수를 쓴다.
+    max_age_h는 탐침의 지난 N일 목록 시험만 넘긴다(운영은 기본값 TEAM_ONLY_MAX_AGE_H)."""
     now = now or datetime.now(KST)
+    max_age = timedelta(hours=TEAM_ONLY_MAX_AGE_H if max_age_h is None else max_age_h)
     by_url = {}
     for arts in raw_by_term or []:
         for a in arts or []:
@@ -5887,7 +5889,7 @@ def team_only_candidates(raw_by_term: list, oids, now=None) -> list:
             if pub is None:
                 continue
             age = now - pub
-            if age < timedelta(minutes=TEAM_ONLY_MIN_AGE_MIN) or age > timedelta(hours=TEAM_ONLY_MAX_AGE_H):
+            if age < timedelta(minutes=TEAM_ONLY_MIN_AGE_MIN) or age > max_age:
                 continue
             c = by_url.get(url)
             if c is None:

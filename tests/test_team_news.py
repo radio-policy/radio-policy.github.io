@@ -483,6 +483,17 @@ class TestCollectTeamOnly(unittest.TestCase):
         self.assertEqual([(c['url'], c['oid'], c['snips']) for c in got], [(_nurl(OID_OK, 3), OID_OK, ['p'])])
         self.assertEqual(len(crawler.team_only_candidates(raw, None)), 2, '매체 조건 없으면 번호 없는 주소도 받는다')
 
+    def test_candidates_max_age_only_for_probe(self):
+        """max_age_h는 탐침의 지난 N일 목록 시험만 넘긴다 — 운영 기본은 24시간 그대로, 30분 대기는 언제나."""
+        now = datetime.now(KST)
+        raw = [[{'title': '이틀 전에 나온 후보 기사', 'url': _nurl(OID_OK, 1), 'published_at': (now - timedelta(hours=40)).isoformat()},
+                {'title': '방금 나온 후보 기사입니다', 'url': _nurl(OID_OK, 2), 'published_at': (now - timedelta(minutes=5)).isoformat()}]]
+        self.assertEqual(crawler.team_only_candidates(raw, [OID_OK], now=now), [])
+        got = crawler.team_only_candidates(raw, [OID_OK], now=now, max_age_h=7 * 24)
+        self.assertEqual([c['url'] for c in got], [_nurl(OID_OK, 1)])
+        import inspect
+        self.assertNotIn('max_age_h', inspect.getsource(crawler.collect_team_only), '운영 경로는 기본값만')
+
     def test_snippet(self):
         self.assertEqual(crawler._team_snippet(['a  b', 'a b', '', 'c']), 'a b c')
         self.assertEqual(len(crawler._team_snippet(['가' * 500, '나' * 500])), crawler.TEAM_SNIPPET_MAX)
@@ -536,6 +547,7 @@ NEWS_CONSUMERS = {
     'term_extract.py': 1,                   # ⓐ
     'title_backfill.py': 2,                 # 정비 도구(제목 복구, 운영자 수동) — 팀 전용 행 제목도 고쳐도 무해
     'tools_news_summary_probe.py': 1,       # 측정 도구(url 지정)
+    'tools_team_collect_probe.py': 2,       # 목록 시험(#342) — origin null만 읽음·쓰기 0
     'tools_urgency_audit.py': 1,            # ⓐ
     'tools_urgency_probe.py': 7,            # 측정 도구(ⓐ 또는 고정 세트 id 지정)
     'tools_urgency_rules_backfill.py': 3,   # ⓐ
