@@ -763,11 +763,14 @@ CREATE OR REPLACE FUNCTION public.grading_team_visible(p_team smallint)
  STABLE SECURITY DEFINER
  SET search_path TO ''
 AS $function$
-  -- 읽기 범위 = 관리자 · 그 팀 승인 계정 · 그 실의 실장(팀 없음·실 지정, 읽기만) — team_urgency_sel과 같은 꼴
-  select public.is_admin()
+  -- 읽기 범위 = 관리자 · 그 팀 승인 계정 · 그 실의 실장(팀 없음·실 지정, 읽기만) — team_urgency_sel과 같은 꼴.
+  -- coalesce: my_team()·my_division()이 NULL이면 식 전체가 NULL이 되어 PL/pgSQL `if not …`이 건너뛴다(채점화면 §5-1)
+  select coalesce(
+      public.is_admin()
       or (public.is_approved_user() and p_team = public.my_team())
       or (public.is_approved_user() and public.my_division() is not null
-          and exists (select 1 from public.teams t where t.id = p_team and t.division = public.my_division()))
+          and exists (select 1 from public.teams t where t.id = p_team and t.division = public.my_division())),
+    false)
 $function$
 ;
 
@@ -1978,6 +1981,35 @@ begin
 end $function$
 ;
 
+CREATE OR REPLACE FUNCTION public.team_grading_news(p_set bigint)
+ RETURNS jsonb
+ LANGUAGE plpgsql
+ STABLE SECURITY DEFINER
+ SET search_path TO ''
+ SET row_security TO 'off'
+AS $function$
+declare tid smallint; st record;
+begin
+  select s.team_id into tid from public.team_grading_sets s where s.id = p_set;
+  if tid is null or public.grading_team_visible(tid) is not true then
+    raise exception 'GRADING_SET_NOT_VISIBLE' using errcode = '42501';
+  end if;
+  select t.mode, t.gate_rule_ids into st from public.team_news_settings t where t.team_id = tid;
+  return jsonb_build_object(
+    'v', 1,
+    'mode', coalesce(st.mode, 'follow'),
+    'gate_rule_ids', coalesce(to_jsonb(st.gate_rule_ids), '[]'::jsonb),
+    'news', coalesce((
+      select jsonb_agg(jsonb_build_object(
+        'id', n.id, 'title', n.title, 'url', n.url, 'source', n.source,
+        'published_at', n.published_at, 'created_at', n.created_at,
+        'summary', n.summary, 'screen_text', n.screen_text, 'urgency', n.urgency,
+        'team_only', coalesce(n.origin = 'team', false)))
+      from public.team_grading_items i join public.news_feed n on n.id = i.news_id
+      where i.set_id = p_set), '[]'::jsonb));
+end $function$
+;
+
 CREATE OR REPLACE FUNCTION public.team_grading_score(p_set bigint, p_trial bigint DEFAULT NULL::bigint)
  RETURNS jsonb
  LANGUAGE plpgsql
@@ -1996,12 +2028,13 @@ declare
   v_check jsonb;
   v_advice text := null;
   bc int; tc int; td int; tl int;
+  v_own boolean;
 begin
   select * into s from public.team_grading_sets where id = p_set;
   if not found then
     raise exception 'TEAM_GRADING_SET_NOT_FOUND' using errcode = 'P0002';
   end if;
-  if not public.grading_team_visible(s.team_id) then
+  if public.grading_team_visible(s.team_id) is not true then   -- NULL(팀 없는 승인 계정·다른 실 실장)도 막는다(채점화면 §5-1)
     raise exception 'forbidden' using errcode = '42501';
   end if;
   if p_trial is not null then
@@ -2015,6 +2048,9 @@ begin
   end if;
   v_grader := public.team_grader_uid(s.team_id);
   v_final := s.status in ('applied','closed');
+  -- own 팀(#342 채점화면 §5-3): 「공통 긴급 내림」 갈래는 「공통 긴급인데 우리 규칙에 안 걸림」 — 기준선보다 늘었을 때만 경고
+  select t.mode = 'own' into v_own from public.team_news_settings t where t.team_id = s.team_id;
+  v_own := coalesce(v_own, false);
 
   with it as (
     select i.*,
@@ -2081,7 +2117,7 @@ begin
     td := (v_check->>'denom')::int; tl := (v_check->>'trial_lowered')::int;
     v_advice := case when td < 6 then 'too_few'
                      when (v_check->>'trial_missing')::int > 0 then 'incomplete'
-                     when tl > 0 then 'lowered'
+                     when tl > (case when v_own then coalesce((v_check->>'base_lowered')::int, 0) else 0 end) then 'lowered'
                      when tc <= bc - 2 then 'worse'
                      when tc >= bc then 'recommend'
                      else 'neutral' end;

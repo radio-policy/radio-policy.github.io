@@ -776,6 +776,10 @@ grant EXECUTE on function public.team_grader_uid(p_team smallint) to service_rol
 revoke all on function public.team_grading_answers_touch() from public, anon, authenticated, service_role;
 grant EXECUTE on function public.team_grading_answers_touch() to service_role;
 
+revoke all on function public.team_grading_news(p_set bigint) from public, anon, authenticated, service_role;
+grant EXECUTE on function public.team_grading_news(p_set bigint) to authenticated;
+grant EXECUTE on function public.team_grading_news(p_set bigint) to service_role;
+
 revoke all on function public.team_grading_score(p_set bigint, p_trial bigint) from public, anon, authenticated, service_role;
 grant EXECUTE on function public.team_grading_score(p_set bigint, p_trial bigint) to authenticated;
 grant EXECUTE on function public.team_grading_score(p_set bigint, p_trial bigint) to service_role;

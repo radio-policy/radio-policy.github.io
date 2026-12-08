@@ -44,11 +44,13 @@ def main() -> int:
     tune = sum(1 for c in items if c['slot'] == 'tune')
     print(f"  {len(items)}건(고칠 몫 {tune} · 확인용 {len(items) - tune}) · 공통 긴급 {pick['common_urgent']} · "
           f"풀 {res['pool']} · 판정 대기 제외 {res['waiting']} · 풀 얇음 {pick['pool_thin']}")
-    print('  seq 몫    갈래            공통 팀   출처    규칙(문장)           제목')
+    # 설정(team_news_settings)이 있는 팀이면 compose가 own·매체 조건·팀 전용 풀·관문 규칙을 직접 읽는다(채점화면 §3) —
+    # 설정 읽기 실패는 'retry'. 「전」 = 팀 전용 수집 기사(origin='team', 화면에선 RPC로만 보임).
+    print('  seq 몫    갈래            공통 팀   출처    규칙(문장)           전 제목')
     for c in items:
         rule = (c.get('rule_id') or '-') + ('(문장)' if c.get('rule_sentence') else '')
         print(f"  {c['seq']:>3} {c['slot']:<5} {c['kind']:<15} {c['common']:<3} {c['team_level']:<3} "
-              f"{c['team_source']:<6} {rule:<20} {(c.get('title') or '')[:46]}")
+              f"{c['team_source']:<6} {rule:<20} {'T' if c.get('team_only') else ' '}  {(c.get('title') or '')[:46]}")
     if not a.noise:
         return 0
     cands = crawler._noise_candidates(res['rules'], items)

@@ -527,7 +527,7 @@ class TestOriginGuards(unittest.TestCase):
 NEWS_CONSUMERS = {
     'briefing_audit.py': 1,                 # ⓑ
     'briefing_offline.py': 1,               # ⓑ
-    'crawler.py': 24,                       # ⓐ 공통 경로·비교군 / ⓒ 판정·팀 전용 저장·늦은 후보·요약 재사용(url·id 지정) — tests TestOriginGuards
+    'crawler.py': 28,                       # ⓐ 공통 경로·비교군 / ⓒ 판정·팀 전용 저장·늦은 후보·요약 재사용(url·id 지정)·채점화면 표본 저장·팀 전용 풀·가로챔(origin=team 지정) — tests TestOriginGuards
     'foreign_press.py': 1,                  # 해외 기사 쓰기(ignore_duplicates, 다른 url)
     'gov_notice_crawler.py': 1,             # 정부 공고 쓰기(〃)
     'health_watchdog.py': 2,                # ⓐ

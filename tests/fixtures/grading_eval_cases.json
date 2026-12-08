@@ -1,0 +1,41 @@
+{
+  "_doc": "#342 채점화면 §7 시험 2·10 — 크롤러 team_grading.classify_article(py) ≡ 채점 화면 _grEval(app.js) 공유 케이스. 대조 칸 = level·source·rule_id·갈래(near/unrelated는 접어서 'other'). 합성 낱말만(팀 실제 검색어·판정 낱말 아님). 팀 7, 관문 규칙 g1.",
+  "team_id": 7,
+  "gate_ids": ["g1"],
+  "rules": [
+    {"id": "low", "team_id": 7, "position": 5, "mode": "set", "level": "보통", "any_words": ["보라"], "and_any": [], "none_words": [], "sentence": "", "sentence_rev": 0, "enabled": true},
+    {"id": "g1", "team_id": 7, "position": 10, "mode": "set", "level": "긴급", "any_words": ["오로라"], "and_any": [], "none_words": [], "sentence": "오로라 서비스 출시 소식", "sentence_rev": 1, "enabled": true},
+    {"id": "r2", "team_id": 7, "position": 20, "mode": "set", "level": "긴급", "any_words": ["벼리"], "and_any": [], "none_words": [], "sentence": "", "sentence_rev": 0, "enabled": true},
+    {"id": "r3", "team_id": 7, "position": 30, "mode": "set", "level": "긴급", "any_words": ["노을"], "and_any": [], "none_words": [], "sentence": "노을 요금제 관련", "sentence_rev": 1, "enabled": true}
+  ],
+  "cases": [
+    {"name": "팀 전용 참", "mode": "follow", "news": {"title": "오로라 서비스 정식 출시", "urgency": "참고", "team_only": true},
+     "verdicts": [{"rule_id": "g1", "sentence_rev": 1, "verdict": true}], "expect": {"level": "긴급", "source": "rule", "rule_id": "g1", "kind": "rule_changed"}},
+    {"name": "팀 전용 거짓", "mode": "follow", "news": {"title": "오로라 서비스 정식 출시", "urgency": "참고", "team_only": true},
+     "verdicts": [{"rule_id": "g1", "sentence_rev": 1, "verdict": false}], "expect": {"level": "참고", "source": "common", "rule_id": "g1", "kind": "word_hit_false"}},
+    {"name": "팀 전용 거짓 own", "mode": "own", "news": {"title": "오로라 서비스 정식 출시", "urgency": "참고", "team_only": true},
+     "verdicts": [{"rule_id": "g1", "sentence_rev": 1, "verdict": false}], "expect": {"level": "참고", "source": "common", "rule_id": "g1", "kind": "word_hit_false"}},
+    {"name": "팀 전용 표본(관문 아닌 문장 규칙 낱말만)", "mode": "follow", "news": {"title": "노을 요금제 개편 오늘 발표", "urgency": "참고", "team_only": true},
+     "verdicts": [{"rule_id": "r3", "sentence_rev": 1, "verdict": true}], "expect": {"level": "참고", "source": "common", "rule_id": null, "kind": "near"}},
+    {"name": "관문 아닌 낱말 규칙은 팀 전용 행에 안 먹음", "mode": "follow", "news": {"title": "벼리 서비스 출시 계획 공개", "urgency": "참고", "team_only": true},
+     "verdicts": [], "expect": {"level": "참고", "source": "common", "rule_id": null, "kind": "near"}},
+    {"name": "문장 없는 관문 후보는 팀 전용 행에 안 걸림", "mode": "follow", "news": {"title": "오로라 서비스 정식 출시", "urgency": "참고", "team_only": true},
+     "verdicts": [{"rule_id": "g1", "sentence_rev": 1, "verdict": true}],
+     "cands": [{"rule_id": "g1", "position": 10, "mode": "set", "level": "긴급", "any_words": ["오로라"], "and_any": [], "none_words": [], "sentence": ""}],
+     "expect": {"level": "참고", "source": "common", "rule_id": null, "kind": "near"}},
+    {"name": "공통 긴급 미적중 follow", "mode": "follow", "news": {"title": "반도체 수출 크게 늘어", "urgency": "긴급"},
+     "verdicts": [], "expect": {"level": "긴급", "source": "common", "rule_id": null, "kind": "other"}},
+    {"name": "공통 긴급 미적중 own", "mode": "own", "news": {"title": "반도체 수출 크게 늘어", "urgency": "긴급"},
+     "verdicts": [], "expect": {"level": "참고", "source": "common", "rule_id": null, "kind": "other"}},
+    {"name": "own 낱말 걸림·문장 거짓(공통 기사)", "mode": "own", "news": {"title": "오로라 행사 소식 전해", "urgency": "보통"},
+     "verdicts": [{"rule_id": "g1", "sentence_rev": 1, "verdict": false}], "expect": {"level": "참고", "source": "common", "rule_id": "g1", "kind": "word_hit_false"}},
+    {"name": "own 보통 고정 = 받게 하는 규칙", "mode": "own", "news": {"title": "보라 행사 열린다", "urgency": "보통"},
+     "verdicts": [], "expect": {"level": "보통", "source": "rule", "rule_id": "low", "kind": "rule_changed"}},
+    {"name": "follow 보통 고정 = 공통과 같음", "mode": "follow", "news": {"title": "보라 행사 열린다", "urgency": "보통"},
+     "verdicts": [], "expect": {"level": "보통", "source": "rule", "rule_id": "low", "kind": "rule_same"}},
+    {"name": "관문 아닌 규칙은 공통 기사엔 먹음", "mode": "follow", "news": {"title": "벼리 서비스 출시 계획 공개", "urgency": "보통"},
+     "verdicts": [], "expect": {"level": "긴급", "source": "rule", "rule_id": "r2", "kind": "rule_changed"}},
+    {"name": "사람 행", "mode": "own", "news": {"title": "반도체 수출 크게 늘어", "urgency": "긴급"}, "human": "보통",
+     "verdicts": [], "expect": {"level": "보통", "source": "human", "rule_id": null}}
+  ]
+}

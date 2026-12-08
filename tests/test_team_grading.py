@@ -521,7 +521,8 @@ class TestBuild(_Base):
                                'team_criteria': [{'team_id': 7, 'keywords': ['요금']}],
                                'team_grading_items': [], 'team_grading_trials': [], 'subscriber_queue': [],
                                'team_grading_sets': [{'id': 1, 'team_id': 7, 'status': 'requested', 'build_attempts': 0}],
-                               'teams': [{'id': 7, 'name': '시험팀'}]})
+                               'teams': [{'id': 7, 'name': '시험팀'}],
+                               'telegram_subscribers': [{'chat_id': 1, 'team_id': 7, 'active': True}]})
         n, log = self.quiet(crawler.build_grading_sets)
         self.assertEqual(n, 1, log)
         s = self.db.tables['team_grading_sets'][0]
@@ -539,6 +540,33 @@ class TestBuild(_Base):
         self.assertEqual([(r['topic'], r['audience']) for r in q], [('team', 't:7')])
         self.assertIn('?p=grading&amp;set=1', q[0]['html'])
         self.assertNotIn('level', q[0])
+
+    def _g8(self, subs, fail=()):
+        """#342 채점화면 §7 시험 17 — 세트가 열린 뒤 팀 구독자 수로 큐·운영자 줄을 가른다."""
+        self.rules({7: [dict(S_WIFI, team_id=7)]})
+        w = ['가람', '나래', '다솜', '라온', '마루', '바다', '사랑', '아라', '자람', '차오', '카라', '타래', '파랑', '하늘']
+        news = [_news(f'a{i}', f'공공와이파이 {w[i]}역 끊김', urgency='보통') for i in range(8)]
+        news += [_news(f'd{i}', f'{w[i]} {w[13 - i]} 수출', urgency=('긴급', '보통', '참고')[i % 3]) for i in range(12)]
+        news += [_news(f'c{i}', f'{w[i]} 통신 요금', urgency='보통') for i in range(14)]
+        vr = [{'rule_id': 's_wifi', 'sentence_rev': 1, 'news_id': f'a{i}', 'verdict': True, 'status': 'done'} for i in range(8)]
+        self.db.tables.update({'news_feed': news, 'urgency_rule_verdicts': vr, 'team_urgency': [],
+                               'team_criteria': [{'team_id': 7, 'keywords': ['요금']}],
+                               'team_grading_items': [], 'team_grading_trials': [], 'subscriber_queue': [],
+                               'team_grading_sets': [{'id': 1, 'team_id': 7, 'status': 'requested', 'build_attempts': 0}],
+                               'teams': [{'id': 7, 'name': '시험팀'}], 'telegram_subscribers': subs})
+        self.db.fail.update(fail)
+        self.quiet(crawler.build_grading_sets)
+        self.assertEqual(self.db.tables['team_grading_sets'][0]['status'], 'open')
+        return self.db.tables['subscriber_queue'], [s for s in self.sent if '채점 세트 열림' in s]
+
+    def test_g8_no_subscribers_operator_line_only(self):
+        q, lines = self._g8([{'chat_id': 1, 'team_id': 7, 'active': False}])
+        self.assertEqual((q, len(lines)), ([], 1))
+        self.assertIn('팀 구독자 없음', lines[0])
+
+    def test_g8_lookup_failure_both(self):
+        q, lines = self._g8([], fail=[('telegram_subscribers', 'select')])
+        self.assertEqual((len(q), len(lines)), (1, 1))
 
     def test_no_rules_and_retry(self):
         self.rules({}, enabled={})

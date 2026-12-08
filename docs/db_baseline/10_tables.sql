@@ -794,6 +794,7 @@ create table if not exists public.team_candidate_log (
   seen_at timestamp with time zone default now() not null,
   gate_hit boolean default false not null,
   saved boolean default false not null,
+  sample_tried_at timestamp with time zone,
   constraint team_candidate_log_pkey PRIMARY KEY (team_id, url)
 );
 alter table public.team_candidate_log enable row level security;
@@ -948,8 +949,11 @@ create table if not exists public.team_news_settings (
   ops_echo_until timestamp with time zone,
   updated_at timestamp with time zone default now() not null,
   updated_by uuid,
+  sample_words text[],
+  sample_per_day smallint default 0 not null,
   constraint team_news_settings_pkey PRIMARY KEY (team_id),
-  constraint team_news_settings_mode_check CHECK ((mode = ANY (ARRAY['follow'::text, 'own'::text])))
+  constraint team_news_settings_mode_check CHECK ((mode = ANY (ARRAY['follow'::text, 'own'::text]))),
+  constraint team_news_settings_sample_per_day_check CHECK (((sample_per_day >= 0) AND (sample_per_day <= 20)))
 );
 alter table public.team_news_settings enable row level security;
 

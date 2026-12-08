@@ -651,7 +651,7 @@ class TestOpenPass(_Base):
         self.assertEqual(len({frozenset(r) for r in ins['rows']}), 1, '재요청 행 키 집합 동일')
         light = self._news_selects()[0]
         self.assertEqual((light['cols'], ('in', 'id', ['n1', 'n4', 'n5']) in light['filters']),
-                         ('id,title,screen_text,summary', True), '본문 없이 지금 판 행이 없는 옛 판 기사만 읽는다')
+                         ('id,title,screen_text,summary,origin', True), '본문 없이 지금 판 행이 없는 옛 판 기사만 읽는다')
         self.assertEqual([[r['title'] for r in c['rows']] for c in self.judge_calls],
                          [['공공와이파이 장애 A', '지하철 와이파이 먹통']])
         tu = {r['news_id']: r for r in self.db.tables['team_urgency']}
@@ -920,7 +920,7 @@ class TestOpenPass(_Base):
         self.run_pass()
         sels = self._news_selects()
         self.assertEqual([(e['cols'], [f for f in e['filters'] if f[0] == 'in']) for e in sels],
-                         [('id,title,screen_text,summary', [('in', 'id', ['hit', 'miss'])]),
+                         [('id,title,screen_text,summary,origin', [('in', 'id', ['hit', 'miss'])]),
                           ('id,title,screen_text,summary,content,urgency,origin', [('in', 'id', ['hit'])])],
                          '본문은 낱말이 걸린 후보만 읽는다')
         self.assertEqual((self.v('hit')['status'], self.v('miss')['status']), ('done', 'stale'))
@@ -955,7 +955,7 @@ class TestOpenPass(_Base):
         self.assertEqual(log, '', '후보만 있고 하나도 안 걸리면 매 실행 같은 줄을 찍지 않는다')
         self.assertEqual(self.v('n1')['status'], 'stale')
         self.assertEqual((self.db.calls('urgency_rule_verdicts', 'upsert'), self.judge_calls), ([], []))
-        self.assertEqual([e['cols'] for e in self._news_selects()], ['id,title,screen_text,summary'], '본문은 안 읽는다')
+        self.assertEqual([e['cols'] for e in self._news_selects()], ['id,title,screen_text,summary,origin'], '본문은 안 읽는다')
 
     def test_failed_rows_not_revived(self):
         self.db.tables.update({

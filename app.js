@@ -7405,6 +7405,26 @@ var GR_BRANCH = {
   common_high: { t: '정답보다 높게 봄 — 규칙 없이 공통 등급이 높음', c: '#b45309' },
   human: { t: '우리 팀이 직접 고친 값과 다름(규칙으로 못 고침)', c: 'var(--text-secondary)' }
 };
+// #342 채점화면 §5-2 — own 모드(팀 설정 mode='own')에서 뜻이 반대가 되는 화면 문구. DB 값은 그대로, 채점 화면 안에서만
+// (「긴급도 설정」 화면의 내림 판별은 그대로 — 그 화면은 mode를 모른다, 알려진 한계)
+function _grOwn() { return !!(_gr && _gr.mode === 'own'); }
+function _grLowering(r) { return _grOwn() ? false : _urIsLowering(r); }   // own에서 「보통 고정」은 받게 하는 규칙
+function _grBranch(code) {
+  if (code === 'common_urgent_lowered' && _grOwn()) return { t: '공통 중요인데 우리 규칙에 안 걸려 안 옴', c: '#ef4444' };
+  if (code === 'recv_not_urgent') return { t: '받되 급하지 않음(팀 전용 — 관문 규칙은 중요 하나뿐)', c: 'var(--text-secondary)' };
+  return GR_BRANCH[code] || { t: code, c: 'inherit' };
+}
+// 팀 전용 항목 ∧ 예측 중요 ∧ 답 보통 — 어떤 후보로도 맞출 수 없어 「조건이 넓음」으로 오도하지 않게 따로 센다(점수 RPC의 맞음 수는 그대로)
+function _grRecvNotUrgent(newsId, level, answer) {
+  var n = _gr && _gr.news[newsId];
+  return !!(n && n.team_only && level === '긴급' && answer === '보통');
+}
+// 관문 규칙(§0 정의: 설정 gateIds ∧ 그 팀 ∧ 켜짐 ∧ 문장 있음) — 「놓침-낱말」 제안의 규칙 선택(팀 전용 항목)
+function _grGateRules() {
+  var g = {};
+  ((_gr && _gr.gateIds) || []).forEach(function(x) { g[String(x)] = 1; });
+  return _gr ? _teamEnabledRules(_gr.teamId).filter(function(r) { return g[String(r.id)] && UrgencyRules.hasSentence(r); }) : [];
+}
 var GR_ADVICE = {
   too_few: { t: '적용 판정 보류 — 확인용 답(모르겠음·회색지대 뺀 것)이 6건 미만이라 1건이 17점 넘게 흔듭니다', c: 'var(--text-secondary)' },
   incomplete: { t: '다시 채점이 아직 끝나지 않았습니다 — AI 확인 결과를 기다리는 기사가 있습니다', c: 'var(--text-secondary)' },
@@ -7490,7 +7510,9 @@ async function openGrading(setId) {
   if (body && (!_gr || _gr.setId !== setId)) body.innerHTML = '<div style="font-size:12px;color:var(--text-tertiary);padding:14px 0">채점 세트 불러오는 중…</div>';
   try { await _grLoad(setId); }
   catch (e) {
-    if (body) body.innerHTML = '<div style="font-size:12px;color:#ef4444;padding:14px 0">채점 세트를 열지 못했습니다: ' + escHtml((e && e.message) || String(e)) + '</div>';
+    // 아무것도 쓰지 않고 끝낸다(시험 결과는 읽기가 다 성공한 뒤에만 다시 쓴다 — #342 채점화면 §5-2)
+    if (body) body.innerHTML = '<div style="font-size:12px;color:#ef4444;padding:14px 0">채점 세트를 열지 못했습니다: ' + escHtml((e && e.message) || String(e)) +
+      ' <button class="btn" style="font-size:11px;padding:2px 10px;margin-left:6px" onclick="openGrading(' + setId + ')">다시 시도</button></div>';
     return;
   }
   _grRender();
@@ -7506,12 +7528,50 @@ function closeGrading() {
 }
 // 로그인 확정 뒤(applyAuthUI 끝·첫 refreshAuthState 뒤) — 딥링크로 받은 세트를 연다. 비로그인이면 로그인 창을 한 번 띄운다(설계 §11-18)
 function _grAuthChanged() {
+  _grDropOnAuthLoss();
   if (!_grPendingSet || !_grAuthBooted) return;
   if (aiReady()) { var s = _grPendingSet; _grPendingSet = null; openGrading(s); return; }
   if (_grPendingAsked) return;
   _grPendingAsked = true;
   if (!currentUser) { openLoginModal(); _loginNote('채점 화면은 로그인 후 열립니다 — 로그인하면 바로 이어서 엽니다.'); }
   else alert(aiGateMsg());
+}
+// 로그아웃·계정 바꿈·승인 해제 — 채점 창을 닫고 내용(gr-body·_gr)을 비운다(#342 채점화면 §5-2: 팀 전용 제목·링크가 같은 브라우저의
+// 다음 사람에게 남지 않게). 로그인은 됐는데 프로필 조회만 실패한 때(currentProfile null, 일시 오류)는 그대로 둔다 — 인물 화면 #279와 같은 꼴
+function _grDropOnAuthLoss() {
+  if (!_gr) return;
+  var lost = !aiReady() && (!currentUser || currentProfile);
+  var swapped = !!currentUser && _gr.userId && _gr.userId !== currentUser.id;
+  if (!lost && !swapped) return;
+  var m = document.getElementById('gr-modal');
+  if (m) m.style.display = 'none';
+  var body = document.getElementById('gr-body');
+  if (body) body.innerHTML = '';
+  var sub = document.getElementById('gr-sub');
+  if (sub) sub.textContent = '';
+  if (_grPollTimer) { clearTimeout(_grPollTimer); _grPollTimer = null; }
+  if (_grScoreTimer) { clearTimeout(_grScoreTimer); _grScoreTimer = null; }
+  _gr = null;
+  _grTeamBox = null;
+}
+// 세트 기사 읽기(#342 채점화면 §5-1·§5-2) — RPC team_grading_news가 유일한 길(팀 전용 기사는 news_feed RLS가 가린다).
+// 옛 조회 폴백은 「함수 없음」(배포 전)일 때만, 그 밖의 오류는 던진다(화면 오류 + 다시 시도 — 폴백은 팀 전용 기사를 못 읽어 시험 결과를
+// 「안 걸림」으로 덮어쓴다). 반환 {news: [...], mode, gateIds}
+function _grRpcMissing(err) {
+  var code = err && err.code, msg = String((err && err.message) || '');
+  return code === 'PGRST202' || code === '42883' || /Could not find the function/i.test(msg);
+}
+async function _grLoadNews(setId, ids) {
+  if (!ids.length) return { news: [], mode: 'follow', gateIds: [] };
+  var r = await sb.rpc('team_grading_news', { p_set: setId });
+  if (!r.error) {
+    var d = r.data || {};
+    return { news: d.news || [], mode: d.mode === 'own' ? 'own' : 'follow', gateIds: (d.gate_rule_ids || []).map(String) };
+  }
+  if (!_grRpcMissing(r.error)) throw r.error;
+  var f = await sb.from('news_feed').select(GR_NEWS_COLS).in('id', ids);
+  if (f.error) throw f.error;
+  return { news: f.data || [], mode: 'follow', gateIds: [] };
 }
 
 async function _grLoad(setId) {
@@ -7524,7 +7584,7 @@ async function _grLoad(setId) {
   var items = it.data || [], ids = items.map(function(x) { return x.news_id; });
   var none = Promise.resolve({ data: [] });
   var q = await Promise.all([
-    ids.length ? sb.from('news_feed').select(GR_NEWS_COLS).in('id', ids) : none,
+    _grLoadNews(setId, ids).then(function(x) { return { data: x }; }),
     sb.from('team_grading_answers').select('news_id,user_id,answer,updated_at,changed_after_lock').eq('set_id', setId),
     ids.length ? sb.from('urgency_rule_verdicts').select(VERDICT_COLS).in('news_id', ids).eq('team_id', tid) : none,
     sb.from('team_grading_trials').select(GR_TRIAL_COLS).eq('set_id', setId).order('id'),
@@ -7532,8 +7592,8 @@ async function _grLoad(setId) {
   ]);
   q.forEach(function(r) { if (r && r.error) throw r.error; });
   await loadUrgencySources(true);   // 지금 규칙(다른 팀원이 바꿨을 수 있다) — 후보 계산·적용 전 비교의 기준
-  var news = {}, verd = {};
-  (q[0].data || []).forEach(function(n) { news[n.id] = n; });
+  var news = {}, verd = {}, nl = q[0].data;
+  (nl.news || []).forEach(function(n) { news[n.id] = n; });
   (q[2].data || []).forEach(function(v) { (verd[v.news_id] = verd[v.news_id] || []).push(v); });
   var trials = (q[3].data || []).filter(function(t) { return t.kind === 'trial'; });
   var last = trials.length ? trials[trials.length - 1] : null;
@@ -7546,6 +7606,8 @@ async function _grLoad(setId) {
   var prev = _gr && _gr.setId === setId ? _gr : null;
   _gr = {
     setId: setId, set: set, teamId: tid, mine: tid === myTeamId(), items: items, news: news, ans: q[1].data || [],
+    userId: currentUser ? currentUser.id : null, mode: nl.mode, gateIds: nl.gateIds,
+    hasTeamOnly: items.some(function(x) { return !!(news[x.news_id] && news[x.news_id].team_only); }),
     verdicts: verd, trials: trials, last: last, tvRows: tvRows, tvMap: _grTvMap(tvRows),
     keywords: (q[4].data && q[4].data.keywords) || [], score: null, scoreErr: '', scoreStale: false,
     // 후보 편집기 — 고치던 것이 있으면 그대로, 아니면 마지막 다시 채점 후보(없으면 빈 목록)
@@ -7665,10 +7727,16 @@ function _grEval(cands, tvMap) {
   var tid = _gr.teamId, crs = (cands || []).map(function(c, i) { return _grCandRule(c, i, !!tvMap); });
   var cid = {};
   crs.forEach(function(r) { cid[r.id] = r; });
-  var rules = _teamEnabledRules(tid).filter(function(r) { return !cid[r.id]; }).concat(crs).sort(_urRuleCmp);
+  var rules = _teamEnabledRules(tid).filter(function(r) { return !cid[r.id]; }).concat(crs).sort(_urRuleCmp), allRules = rules;
   var words = [];
   rules.forEach(function(r) { var v = UrgencyRules.ruleView(r); words = words.concat(v.any); v.groups.forEach(function(g) { words = words.concat(g); }); });
   words = words.concat(_gr.keywords || []).map(function(w) { return String(w).normalize('NFC'); }).filter(Boolean);
+  // #342 채점화면 §0·§5-2 — own이면 미적중 = 「참고」, 「규칙이 바꿨나」의 기준값도 「참고」(크롤러 classify_article mode='own'과 같음).
+  // 팀 전용 기사(team_only)는 관문 규칙만 먹는다: 설정 gateIds ∧ 그 팀 ∧ 켜짐 ∧ 문장 있음(수집 team_gate_rules와 한 정의) —
+  // 관문을 고치는 후보의 문장을 비우면 그 후보는 팀 전용 기사에 안 걸린다(수집도 문장 없는 규칙을 관문으로 치지 않는다), 새 후보는 안 먹는다
+  var own = _gr.mode === 'own', gset = {};
+  (_gr.gateIds || []).forEach(function(g) { gset[String(g)] = 1; });
+  var gateRules = rules.filter(function(r) { return gset[String(r.id)] && Number(r.team_id) === Number(tid) && r.enabled !== false && UrgencyRules.hasSentence(r); });
   var out = {};
   _gr.items.forEach(function(it) {
     var nid = it.news_id, n = _gr.news[nid] || {};
@@ -7677,6 +7745,7 @@ function _grEval(cands, tvMap) {
       out[nid] = { level: it.team_level_at_build, source: it.team_source_at_build, rule_id: null, kind: it.hit_kind_at_build, sent: false };
       return;
     }
+    var tOnly = !!n.team_only, rules = tOnly ? gateRules : allRules;
     var title = n.title || '', text = UrgencyRules.ruleInputText(n.screen_text, n.summary);
     var vm = UrgencyRules.verdictMap(_gr.verdicts[nid] || []);
     if (tvMap) crs.forEach(function(r) {
@@ -7689,17 +7758,19 @@ function _grEval(cands, tvMap) {
     if (dec) {
       var dr = cid[dec.rule_id] || _urRulesById()[dec.rule_id];
       out[nid] = { level: dec.level, source: cid[dec.rule_id] ? 'cand' : 'rule', rule_id: dec.rule_id,
-                   kind: dec.level !== common ? 'rule_changed' : 'rule_same', sent: !!dr && UrgencyRules.hasSentence(dr) };
+                   kind: dec.level !== (own ? '참고' : common) ? 'rule_changed' : 'rule_same', sent: !!dr && UrgencyRules.hasSentence(dr), teamOnly: tOnly };
       return;
     }
+    var miss = own ? '참고' : common;
     var fr = null;
     for (var i = 0; i < rules.length && !fr; i++) {
       var r = rules[i];
       if (UrgencyRules.hasSentence(r) && UrgencyRules.sentenceVerdict(vm, r) === false && UrgencyRules.matchUrgencyRules([r], title, text)) fr = r;
     }
-    if (fr) { out[nid] = { level: common, source: 'common', rule_id: fr.id, kind: 'word_hit_false', sent: true }; return; }
+    if (fr) { out[nid] = { level: miss, source: 'common', rule_id: fr.id, kind: 'word_hit_false', sent: true, teamOnly: tOnly }; return; }
     var norm = UrgencyRules.normalizeText(title, text);
-    out[nid] = { level: common, source: 'common', rule_id: null, kind: words.some(function(w) { return w && norm.indexOf(w) !== -1; }) ? 'near' : 'unrelated', sent: false };
+    out[nid] = { level: miss, source: 'common', rule_id: null, teamOnly: tOnly,
+                 kind: tOnly ? 'near' : (words.some(function(w) { return w && norm.indexOf(w) !== -1; }) ? 'near' : 'unrelated'), sent: false };
   });
   return out;
 }
@@ -7806,8 +7877,9 @@ function _grRenderItem(newsId) {
       (n.url ? '<a href="' + escHtml(safeUrl(n.url)) + '" target="_blank" rel="noopener" style="font-size:12.5px;color:var(--text-primary);font-weight:600;text-decoration:none">' + escHtml(n.title || '(제목 없음)') + '</a>'
              : '<span style="font-size:12.5px;color:var(--text-primary);font-weight:600">' + escHtml(n.title || '(지워진 기사)') + '</span>') +
       '<span style="font-size:10.5px;color:var(--text-tertiary);white-space:nowrap">' + escHtml(n.source || '') + ' · ' + escHtml(_kstYmd(n.published_at || n.created_at)) + '</span>' +
+      (n.team_only ? '<span style="font-size:10px;padding:0 5px;border-radius:4px;border:0.5px solid var(--border-mid);color:var(--text-tertiary);white-space:nowrap" title="우리 팀 검색어로만 모은 기사 — 우리 팀 화면에만 보입니다">팀 전용 수집</span>' : '') +
     '</div>' +
-    (n.summary ? '<div style="font-size:11px;color:var(--text-tertiary);line-height:1.5;margin:2px 0 0 24px">' + escHtml(String(n.summary).replace(/\s+/g, ' ').slice(0, 140)) + '</div>' : '') +
+    ((n.summary || n.screen_text) ? '<div style="font-size:11px;color:var(--text-tertiary);line-height:1.5;margin:2px 0 0 24px">' + escHtml(String(n.summary || n.screen_text).replace(/\s+/g, ' ').slice(0, 140)) + '</div>' : '') +
     '<div style="display:flex;gap:4px;align-items:center;flex-wrap:wrap;margin:5px 0 0 24px">' + btns + meta + '</div>' +
     '<div id="gr-res-' + escHtml(newsId) + '" style="margin:4px 0 0 24px;font-size:11px;line-height:1.7"></div>';
   _grRenderResult(newsId);
@@ -7827,21 +7899,24 @@ function _grRenderResult(newsId) {
   var rb = _urRulesById();
   var rule = si.rule_id ? rb[si.rule_id] : null;
   var lb = _teamGradeLabel(si.team_level, si.team_source, si.team_source === 'rule' ? rule : null);
+  if (_grOwn() && si.team_source === 'common')   // own: 미적중 = 「참고」(공통을 따르지 않는다)
+    lb = { text: '우리 팀 규칙에 안 걸림 (참고)', tip: '우리 팀은 자기 규칙에 걸린 기사만 받습니다(own) — 안 걸리면 참고', set: false };
   var lvSpan = function(lv) { var r = IMPORTANCE_RULES[lv] || {}; return '<b style="color:' + (r.color || 'inherit') + '">' + escHtml(_urLvLabel(lv)) + '</b>'; };
   var out = [];
   out.push('<span style="color:var(--text-tertiary)">' + (si._slot === 'check' ? '확인용 · ' : '') + '세트 만들 때 우리 팀</span> ' + lvSpan(si.team_level) +
     ' <span style="color:var(--text-tertiary)" title="' + escHtml(lb.tip) + '">· ' + escHtml(lb.text) + '</span>' +
     (si.answer ? ' <span style="color:var(--text-tertiary)">· 정답</span> ' + lvSpan(si.answer) : (si.gray ? ' <span style="color:#b45309">· 회색지대</span>' : ' <span style="color:var(--text-muted)">· 정답 없음(모르겠음·미답)</span>')));
   if (si.base_branch) {
-    var b = GR_BRANCH[si.base_branch] || { t: si.base_branch, c: 'inherit' };
+    var recv = _grRecvNotUrgent(newsId, si.team_level, si.answer);
+    var b = _grBranch(recv ? 'recv_not_urgent' : si.base_branch);
     out.push('<span style="color:' + b.c + '">● ' + escHtml(b.t) + '</span>');
-    if (_gr.mine && !_grFinal() && si._slot === 'tune') {
+    if (_gr.mine && !_grFinal() && si._slot === 'tune' && !recv) {   // 받되 급하지 않음 — 문장·낱말 제안을 내지 않는다
       var sug = _grSuggestHtml(it, si);
       if (sug) out.push(sug);
     }
   }
   if (si.trial_level) {
-    var tb = si.trial_branch ? (GR_BRANCH[si.trial_branch] || { t: si.trial_branch, c: 'inherit' }) : null;
+    var tb = si.trial_branch ? _grBranch(_grRecvNotUrgent(newsId, si.trial_level, si.answer) ? 'recv_not_urgent' : si.trial_branch) : null;
     out.push('<span style="color:var(--text-tertiary)">마지막 다시 채점 →</span> ' + lvSpan(si.trial_level) + (tb ? ' <span style="color:' + tb.c + '">' + escHtml(tb.t) + '</span>' : ''));
   }
   out.push('<span id="gr-pred-' + escHtml(newsId) + '"></span>');
@@ -7882,16 +7957,20 @@ function _grSuggestHtml(it, si) {
   };
   var hits = function(r) { var h = _grHits60(r); return h == null ? '' : ' · 최근 60일 낱말 적중 ' + h.toLocaleString('ko-KR') + '건'; };
   if (br === 'miss_word' || br === 'common_high') {
-    var ws = _grWordSuggest(_gr.news[si.news_id] || {});
-    var opts = _teamEnabledRules(_gr.teamId).filter(function(r) { return br === 'miss_word' ? !_urIsLowering(r) : _urIsLowering(r); })
+    var sn = _gr.news[si.news_id] || {}, tOnly = !!sn.team_only;
+    var ws = _grWordSuggest(sn);
+    // 팀 전용 항목은 관문 규칙에만 낱말을 더할 수 있다(다른 규칙·새 규칙은 팀 전용 기사에 안 걸린다 — §5-2). own에선 어느 규칙도 내림이 아님
+    var pool = tOnly ? _grGateRules() : _teamEnabledRules(_gr.teamId);
+    if (tOnly && !pool.length) return '<span style="color:var(--text-tertiary)">팀 전용 수집 기사 — 관문 규칙(켜짐·AI 확인 조건 있음)이 없어 낱말을 더할 규칙이 없습니다. 운영자에게 알려 주세요.</span>';
+    var opts = pool.filter(function(r) { return br === 'miss_word' ? !_grLowering(r) : _grLowering(r); })
       .map(function(r) { return '<option value="' + escHtml(r.id) + '">' + escHtml(_urShortName(r)) + '</option>'; }).join('');
     return '<span style="color:var(--text-secondary)">' + (br === 'miss_word' ? '후보 낱말(누르면 고른 규칙에 더함):' : '내리려면 「무조건 ' + escHtml(_urLvLabel(si.answer || '보통')) + '」 규칙 — 낱말:') + '</span> ' +
       (ws.length ? ws.map(function(w) {
         return '<span data-w="' + escHtml(w) + '" onclick="grAddWord(\'' + escHtml(si.news_id) + '\', this.getAttribute(\'data-w\'))" style="cursor:pointer;display:inline-block;font-size:10.5px;padding:0 6px;margin:1px 2px;border-radius:4px;border:0.5px dashed var(--accent);color:var(--accent)">+ ' + escHtml(w) + '</span>';
       }).join('') : '<span style="color:var(--text-muted)">(제목에서 고를 낱말 없음)</span>') +
       ' <select id="gr-sug-' + escHtml(si.news_id) + '" style="font-size:10.5px;padding:1px 4px;border:0.5px solid var(--border-mid);border-radius:4px;background:var(--bg-secondary);color:var(--text-primary)">' +
-        opts + '<option value="">새 규칙</option></select>' +
-      (br === 'common_high' ? '<br><span style="color:var(--text-tertiary)">내림 규칙은 그 기사의 우리 팀 중요 알림을 막습니다 — 적용 전에 「후보 미리보기」로 내려가는 공통 중요 수를 보세요.</span>' : '');
+        opts + (tOnly ? '' : '<option value="">새 규칙</option>') + '</select>' +
+      (br === 'common_high' && !_grOwn() ? '<br><span style="color:var(--text-tertiary)">내림 규칙은 그 기사의 우리 팀 중요 알림을 막습니다 — 적용 전에 「후보 미리보기」로 내려가는 공통 중요 수를 보세요.</span>' : '');
   }
   if (br === 'miss_sentence') return '<span style="color:var(--text-secondary)">' + nm + ' AI 확인 조건이 이 기사를 빼냈습니다.</span>' + why() + candBtn('조건 넓히기 → 후보로', rid);
   if (br === 'rule_level') return '<span style="color:var(--text-secondary)">' + nm + ' 규칙이 걸렸지만 등급이 낮습니다.</span>' + candBtn('등급 올리기 → 후보로', rid);
@@ -7923,7 +8002,9 @@ function _grWordSuggest(n) {
     have = have.concat(v.any); v.groups.forEach(function(g) { have = have.concat(g); });
   });
   have = have.concat(_gr.keywords || []).map(function(w) { return String(w).replace(/\s+/g, '').toLowerCase(); }).filter(Boolean);
-  var toks = ((n.title || '') + ' ' + String(n.summary || '').slice(0, 200)).match(/[가-힣A-Za-z0-9+]{2,}/g) || [];
+  // 팀 전용 항목은 제목 + 검색 요약(screen_text) — 수집이 관문 낱말을 대 본 글과 같게(#342 채점화면 §5-2)
+  var body = n.team_only ? (n.screen_text || '') : (n.summary || '');
+  var toks = ((n.title || '') + ' ' + String(body).slice(0, 200)).match(/[가-힣A-Za-z0-9+]{2,}/g) || [];
   var out = [], seen = {};
   toks.forEach(function(w) {
     if (out.length >= 5) return;
@@ -7954,21 +8035,32 @@ function _grRenderScore() {
       (showTrial && o.trial_match != null ? ' · <span style="color:var(--accent)">마지막 다시 채점 <b>' + o.trial_match + '</b>' + pct(o.trial_match, d) + '</span>' +
         (o.trial_missing ? ' <span style="color:var(--text-tertiary)">(AI 확인 대기 ' + o.trial_missing + '건)</span>' : '') : '') +
       ((o.gray || o.unknown || o.unanswered) ? ' <span style="color:var(--text-tertiary)">· 회색지대 ' + (o.gray || 0) + ' · 모르겠음 ' + (o.unknown || 0) + ' · 미답 ' + (o.unanswered || 0) + '</span>' : '') +
-      ((o.base_lowered || o.trial_lowered) ? ' <span style="color:#ef4444">· 공통 중요 잘못 내림 ' + (o.base_lowered || 0) + (o.trial_lowered != null ? '→' + o.trial_lowered : '') + '</span>' : '') +
+      ((o.base_lowered || o.trial_lowered) ? ' <span style="color:#ef4444">· ' + (_grOwn() ? '공통 중요인데 우리 규칙에 안 걸림 ' : '공통 중요 잘못 내림 ') + (o.base_lowered || 0) + (o.trial_lowered != null ? '→' + o.trial_lowered : '') + '</span>' : '') +
       '</div>';
   };
   var adv = sc.advice ? GR_ADVICE[sc.advice] : null;
+  if (adv && sc.advice === 'lowered' && _grOwn()) adv = { t: '적용 권장 안 함 — 후보가 확인용에서 「공통 중요인데 우리 규칙에 안 걸림」을 기준선보다 늘립니다', c: '#ef4444' };
   if (adv && sc.advice === 'recommend' && c.trial_match === c.base_match) adv = { t: '확인용 변화 없음 — 기준선과 같습니다(적용은 팀 판단)', c: 'var(--text-secondary)' };
   var counts = function(m) {
-    return Object.keys(m || {}).filter(function(k) { return k !== 'ok' && k !== 'ok_common'; }).map(function(k) { return escHtml((GR_BRANCH[k] || { t: k }).t) + ' ' + m[k]; }).join(' · ');
+    return Object.keys(m || {}).filter(function(k) { return k !== 'ok' && k !== 'ok_common'; }).map(function(k) { return escHtml(_grBranch(k).t) + ' ' + m[k]; }).join(' · ');
   };
   var tc = counts(t.base_branches);
+  // 팀 전용 「받되 급하지 않음」(§5-2) — 점수 RPC의 맞음 수는 그대로, 화면에서만 따로 센다. 팀 전용 「참」(예측 중요)의 절반 이상이면 운영자 물음으로
+  var sis = _grScoreItems(), recvN = 0, toTrue = 0;
+  Object.keys(sis).forEach(function(k) {
+    var s = sis[k], n = _gr.news[k];
+    if (!n || !n.team_only || s.team_level !== '긴급') return;
+    toTrue++;
+    if (_grRecvNotUrgent(k, s.team_level, s.answer)) recvN++;
+  });
+  var recvLine = recvN ? '<div style="color:var(--text-tertiary)">팀 전용 ' + recvN + '건은 「받되 급하지 않음」으로 따로 셈' +
+    (toTrue && recvN * 2 >= toTrue ? ' — 팀 전용 「중요」 예측의 절반 이상입니다. 관문 규칙을 「보통」으로 둘지 운영자에게 알려 주세요.' : '') + '</div>' : '';
   el.innerHTML = '<div style="font-size:12px;font-weight:700;color:var(--text-primary);margin-bottom:4px">점수 ' +
       '<button class="btn" style="font-size:10.5px;padding:1px 8px;margin-left:6px" onclick="grRefreshScore(this)"><i class="ti ti-refresh"></i> 새로 세기</button>' +
       (_gr.scoreStale ? ' <span style="font-size:10.5px;font-weight:400;color:#b45309">답이 바뀌었습니다 — 새로 세기</span>' : '') + '</div>' +
     '<div style="font-size:11.5px;color:var(--text-secondary);line-height:1.8;padding:8px 10px;border:0.5px solid var(--border-secondary);border-radius:var(--radius-md)">' +
       row('고칠 몫', t, !!trial) + row('확인용', c, !!trial) +
-      (tc ? '<div style="color:var(--text-tertiary)">고칠 몫 틀린 갈래: ' + tc + '</div>' : '') +
+      (tc ? '<div style="color:var(--text-tertiary)">고칠 몫 틀린 갈래: ' + tc + '</div>' : '') + recvLine +
       (trial ? '<div style="color:var(--text-tertiary)">마지막 다시 채점 #' + trial.id + ' · ' +
                 escHtml(({ pending: 'AI 확인 대기 — 다음 수집(10분 안)', judged: '판정 끝', applied: '적용됨', failed: '실패' })[trial.status] || trial.status) +
                 (Number(trial.cost_usd) ? ' · 약 ' + Math.round(Number(trial.cost_usd) * 1400).toLocaleString('ko-KR') + '원' : '') +
@@ -8076,7 +8168,12 @@ function _grCandNote(c, i) {
   var r = _grCandRule(c, i, false), notes = [];
   if (c._was_off) notes.push('꺼진 규칙 — 적용하면 켜집니다');
   if (UrgencyRules.hasSentence(r)) notes.push(r._fresh ? 'AI 확인 조건이 바뀜 — 다시 채점하면 세트 기사 중 낱말 걸린 것만 AI가 확인(다음 수집)' : 'AI 확인 조건 그대로 — 저장된 판정을 그대로 씀(AI 호출 없음)');
-  if (_urIsLowering(r)) notes.push('내림 규칙 — 공통 중요를 내리면 그 기사의 우리 팀 중요 알림이 막힙니다');
+  if (_grLowering(r)) notes.push('내림 규칙 — 공통 중요를 내리면 그 기사의 우리 팀 중요 알림이 막힙니다');
+  // #342 채점화면 §0·§5-2 — 관문 규칙(팀 전용 수집이 쓰는 규칙)은 AI 확인 조건을 비울 수 없다 / 새 규칙은 팀 전용 기사에 안 먹는다
+  var gset = {};
+  (_gr.gateIds || []).forEach(function(g) { gset[String(g)] = 1; });
+  if (c.rule_id && gset[String(c.rule_id)] && !UrgencyRules.hasSentence(r)) notes.push('⚠️ 팀 전용 수집에 쓰는 규칙입니다 — AI 확인 조건을 비우면 팀 전용 수집이 멈춥니다(적용 불가)');
+  if (!c.rule_id && _gr.hasTeamOnly) notes.push('새로 만든 규칙은 공통으로 수집된 기사에만 적용됩니다 — 팀 전용 수집에도 쓰려면 운영자에게');
   return notes.length ? '<div style="font-size:10.5px;color:var(--text-tertiary);margin-top:2px">' + notes.map(escHtml).join(' · ') + '</div>' : '';
 }
 function _grRenderCands() {
@@ -8189,7 +8286,7 @@ async function _grImpact(cands) {
   });
   out.per.forEach(function(p, i) {
     var r = crs[i];
-    p.wide = !_urIsLowering(r) && !UrgencyRules.hasSentence(r) && p.hit60 >= UR_WIDE_WORDS_60D;
+    p.wide = !_grLowering(r) && !UrgencyRules.hasSentence(r) && p.hit60 >= UR_WIDE_WORDS_60D;
   });
   return out;
 }
@@ -8214,11 +8311,16 @@ function _grRenderImpact() {
       return (i + 1) + '번 후보 · 최근 60일 낱말 적중 <b>' + (p.hit60 || 0).toLocaleString('ko-KR') + '건</b>' +
         (p.wide ? ' <span style="color:#ef4444">⛔ 넓음(기준 ' + UR_WIDE_WORDS_60D + '건) — AI 확인 조건을 넣거나 ② 칸으로 좁혀야 적용됩니다</span>' : '');
     }).join('<br>') +
-    '<br>불러온 기사 중 우리 팀 등급이 바뀌는 기사 <b>' + im.changed.toLocaleString('ko-KR') + '건</b>' +
-    (im.pend ? ' · AI 확인이 필요한 기사 ' + im.pend.toLocaleString('ko-KR') + '건(적용 뒤 판정)' : '') +
-    '<br><span style="color:' + (im.lowered ? '#b45309' : 'inherit') + '">⬇ 최근 60일 공통 중요를 우리 팀에서 내리는 기사 <b>' + im.lowered + '건</b>' +
-      (im.lowered ? ' — 그 기사는 우리 팀 구독자에게 중요 알림이 가지 않습니다' : '') + '</span>' +
-    (im.list.length ? '<details><summary style="cursor:pointer">내려가는 기사 보기</summary>' + im.list.map(function(n) {
+    // own(#342 채점화면 §5-2): 「바뀌는 수」는 공통을 따르는 것을 기준으로 한 수라 숨기고, 내림도 없다 — 걸리는 수(위 줄)만
+    (_grOwn()
+      ? '<br><span style="color:var(--text-tertiary)">위 적중 수는 공통 수집분·전체 매체 기준입니다' +
+          (im.pend ? ' · AI 확인이 필요한 기사 ' + im.pend.toLocaleString('ko-KR') + '건(적용 뒤 판정)' : '') + '</span>'
+      : '<br>불러온 기사 중 우리 팀 등급이 바뀌는 기사 <b>' + im.changed.toLocaleString('ko-KR') + '건</b>' +
+        (im.pend ? ' · AI 확인이 필요한 기사 ' + im.pend.toLocaleString('ko-KR') + '건(적용 뒤 판정)' : '') +
+        '<br><span style="color:' + (im.lowered ? '#b45309' : 'inherit') + '">⬇ 최근 60일 공통 중요를 우리 팀에서 내리는 기사 <b>' + im.lowered + '건</b>' +
+          (im.lowered ? ' — 그 기사는 우리 팀 구독자에게 중요 알림이 가지 않습니다' : '') + '</span>') +
+    (_gr.hasTeamOnly || _grOwn() ? '<br><span style="color:var(--text-tertiary)">팀 전용 수집 기사는 이 수에 들지 않습니다</span>' : '') +
+    (!_grOwn() && im.list.length ? '<details><summary style="cursor:pointer">내려가는 기사 보기</summary>' + im.list.map(function(n) {
       return '<div style="color:var(--text-secondary)">· ' + escHtml((n.published_at || '').slice(5, 10)) + ' ' + escHtml(n.title || '') + '</div>';
     }).join('') + '</details>' : '') +
     '</div>';
@@ -8293,6 +8395,12 @@ async function grApply(btn) {
       return;
     }
     var cands = t.candidates || [];
+    // 관문 규칙(팀 전용 수집이 쓰는 규칙)의 AI 확인 조건을 비우는 후보는 적용하지 않는다(#342 채점화면 §0·§5-2 —
+    // 수집은 문장 없는 규칙을 관문으로 치지 않아 적용하면 팀 전용 수집이 조용히 멈춘다)
+    var gset = {};
+    (_gr.gateIds || []).forEach(function(g) { gset[String(g)] = 1; });
+    var gateEmpty = cands.filter(function(c) { return c.rule_id && gset[String(c.rule_id)] && !UrgencyRules.hasSentence(c); });
+    if (gateEmpty.length) { alert('팀 전용 수집에 쓰는 규칙은 AI 확인 조건을 비울 수 없습니다 — 조건을 넣고 다시 채점한 뒤 적용하세요.'); return; }
     var im = await _grImpact(cands);
     var wide = im.per.map(function(p, i) { return p.wide ? (i + 1) + '번 후보(60일 ' + p.hit60 + '건)' : ''; }).filter(Boolean);
     if (wide.length) { alert('⛔ 낱말이 넓은 올림 후보가 있어 적용할 수 없습니다: ' + wide.join(', ') + '\nAI 확인 조건을 넣거나 ② 칸으로 좁힌 뒤 다시 채점하세요.'); return; }
@@ -8300,9 +8408,10 @@ async function grApply(btn) {
     var lines = [];
     if (adv) lines.push(adv.t);
     var nUpd = cands.filter(function(c) { return c.rule_id; }).length;
-    lines.push('우리 팀 규칙 ' + cands.length + '개를 저장합니다(고치기 ' + nUpd + ' · 새 규칙 ' + (cands.length - nUpd) + ') — 저장하면 불러온 우리 팀 기사 ' + im.changed + '건의 등급이 바로 바뀝니다.' +
+    lines.push('우리 팀 규칙 ' + cands.length + '개를 저장합니다(고치기 ' + nUpd + ' · 새 규칙 ' + (cands.length - nUpd) + ')' +
+      (_grOwn() ? '.' : ' — 저장하면 불러온 우리 팀 기사 ' + im.changed + '건의 등급이 바로 바뀝니다.') +
       (im.pend ? '\nAI 확인 조건이 바뀌어 다시 판정할 기사 ' + im.pend.toLocaleString('ko-KR') + '건 — 다음 수집부터 판정해 반영(약 ' + _urWonEst(Math.min(im.pend, UR_VERDICT_REQ_CAP)) + '원, 세트 기사는 다시 채점 결과를 그대로 옮김)' : ''));
-    if (cands.some(function(c) { return _urIsLowering(c); }) || im.lowered)
+    if (!_grOwn() && (cands.some(function(c) { return _urIsLowering(c); }) || im.lowered))   // own엔 내림이 없다(§5-2)
       lines.push('⬇ 최근 60일 공통 중요 ' + im.lowered + '건을 우리 팀에서 내립니다 — 그 기사는 우리 팀 구독자에게 중요 알림이 가지 않습니다.' +
         (cands.some(function(c) { return _urIsLowering(c) && UrgencyRules.hasSentence(c); }) ? ' (AI 확인 조건이 있는 내림 규칙은 알림을 막지 못하고 화면 등급만 내립니다)' : ''));
     lines.push('세트 기사의 AI 확인 결과는 다시 채점 결과 그대로 운영에 옮겨집니다(다음 수집). 적용하면 이 세트는 끝나고 확인용 결과가 공개됩니다.');

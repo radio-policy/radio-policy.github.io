@@ -79,13 +79,23 @@ def near_words(team_rules, keywords) -> list:
     return out
 
 
-def classify_article(n: dict, team_rules: list, team_row, vrows, words) -> dict:
-    """기사 하나의 세트 재료. n = news_feed 행(id·title·screen_text·summary·urgency), team_rules = 그 팀의 켜진 규칙
+def classify_article(n: dict, team_rules: list, team_row, vrows, words, mode: str = 'follow', gate_ids=None) -> dict:
+    """기사 하나의 세트 재료. n = news_feed 행(id·title·screen_text·summary·urgency[·origin]), team_rules = 그 팀의 켜진 규칙
     (position·id 순), team_row = 그 팀의 team_urgency 행(없으면 None), vrows = 그 기사의 done 판정 행들.
-    반환 None = 공통값이 등급 셋 밖(뽑지 않음) / {'waiting': True} = 판정 대기(뽑지 않음) / 그 밖 = 재료."""
+    반환 None = 공통값이 등급 셋 밖(뽑지 않음) / {'waiting': True} = 판정 대기(뽑지 않음) / 그 밖 = 재료.
+    mode·gate_ids(#342 채점화면 §3-3 — 기본값이면 종전과 바이트 단위로 같다, I4):
+      · n['origin'] == 'team'(팀 전용 기사)이면 규칙을 관문 규칙(gate_ids — crawler.team_gate_rules가 돌려준 id: 설정 id ∧ 그 팀 ∧
+        켜짐 ∧ 문장 있음)만으로 줄인다. 공통값은 저장된 '참고' 그대로. 재료에 'team_only': True. 규칙이 안 걸리면 kind 'near'(표본 행)
+      · mode == 'own'이면 규칙 미적중·사람 행 없음 → team_level '참고'(source 'common' 그대로 — 「자기 것 없음」), 그리고
+        「규칙이 바꿨나」의 기준값을 공통값이 아니라 '참고'로 본다(own에서 「보통 고정」은 받게 하는 규칙 → rule_changed)."""
     common = n.get('urgency')
     if common not in urgency_rules.LEVELS:
         return None
+    own = mode == 'own'
+    team_only = n.get('origin') == 'team'
+    if team_only:
+        gates = set(gate_ids or ())
+        team_rules = [r for r in team_rules or [] if r.get('id') in gates]
     title = n.get('title') or ''
     text = urgency_rules.rule_input_text(n.get('screen_text'), n.get('summary')) or ''
     vm = urgency_rules.verdict_map(vrows)
@@ -99,10 +109,10 @@ def classify_article(n: dict, team_rules: list, team_row, vrows, words) -> dict:
     elif dec:
         team_level, source = dec['level'], 'rule'
     else:
-        team_level, source = common, 'common'
+        team_level, source = ('참고' if own else common), 'common'
     rule_id, rule_sentence = None, False
     if dec:
-        kind = 'rule_changed' if dec['level'] != common else 'rule_same'
+        kind = 'rule_changed' if dec['level'] != ('참고' if own else common) else 'rule_same'
         rule_id = dec['rule_id']
         rule_sentence = urgency_rules.has_sentence(rules_by_id.get(rule_id) or {})
     else:
@@ -111,11 +121,16 @@ def classify_article(n: dict, team_rules: list, team_row, vrows, words) -> dict:
                            and urgency_rules.match_urgency_rules([r], title, text)), None)
         if false_rule:
             kind, rule_id, rule_sentence = 'word_hit_false', false_rule.get('id'), True
+        elif team_only:
+            kind = 'near'                        # 관문 낱말에 안 걸린 팀 전용 행 = 표본(§4) — 「주제 근처」 갈래
         else:
             norm = urgency_rules.normalize_text(title, text)
             kind = 'near' if any(w and w in norm for w in words or ()) else 'unrelated'
-    return {'id': n.get('id'), 'waiting': False, 'kind': kind, 'common': common, 'team_level': team_level,
-            'team_source': source, 'rule_id': rule_id, 'rule_sentence': rule_sentence, 'title': title}
+    out = {'id': n.get('id'), 'waiting': False, 'kind': kind, 'common': common, 'team_level': team_level,
+           'team_source': source, 'rule_id': rule_id, 'rule_sentence': rule_sentence, 'title': title}
+    if team_only:
+        out['team_only'] = True
+    return out
 
 
 def bucket_lists(classified: list, seed: int) -> dict:
@@ -157,12 +172,32 @@ def strip_rule_words(kw, words) -> set:
     return out
 
 
-def pick_set(buckets: dict, seed: int, body_ok, kw_of, rule_words_of=None) -> dict:
+def team_only_first(buckets: dict) -> dict:
+    """A·B·C 갈래 목록마다 팀 전용 재료(team_only)를 앞으로 모으는 안정 분할(난수 없음, 순서 유지) — compose_grading_set이
+    bucket_lists 뒤·prefetch_ids 앞에서 부른다(#342 채점화면 §3-5: pick_set 안에서 모으면 본문 확인 40개 밖의 팀 전용 행이
+    빠진다). D는 공통 풀 그대로. 팀 전용 재료가 없으면 같은 목록."""
+    out = dict(buckets)
+    for k in ('A', 'B', 'C'):
+        lst = buckets.get(k) or []
+        out[k] = [c for c in lst if c.get('team_only')] + [c for c in lst if not c.get('team_only')]
+    return out
+
+
+def team_only_counts(items: list) -> dict:
+    """세트에 실제로 든 팀 전용 항목 수 {'n', 'true'(rule_changed·rule_same), 'false'(word_hit_false), 'sample'(near)}."""
+    t = [c for c in items or [] if c.get('team_only')]
+    return {'n': len(t), 'true': sum(1 for c in t if c.get('kind') in ('rule_changed', 'rule_same')),
+            'false': sum(1 for c in t if c.get('kind') == 'word_hit_false'),
+            'sample': sum(1 for c in t if c.get('kind') == 'near')}
+
+
+def pick_set(buckets: dict, seed: int, body_ok, kw_of, rule_words_of=None, rule_caps=None) -> dict:
     """20건 고르기(설계 §7-3~5). body_ok = 본문 ≥BODY_MIN인 기사 id 집합(prefetch_ids로 확인한 것 — 그 밖은 뽑지 않는다),
     kw_of(재료) → 제목 키워드 집합(같은 사건 = EVENT_OVERLAP 이상 공유 → 세트에 1건).
     rule_words_of(재료) → 그 기사를 정한 규칙의 낱말 — 주면 A·B 갈래 후보만 「양쪽에서 그 낱말을 뺀 키워드 EVENT_OVERLAP_RULE
     공유」로 같은 사건을 본다(이미 고른 모든 기사와 비교). 다른 갈래는 그대로 EVENT_OVERLAP. A·B 갈래는 또 한 규칙(rule_id)이
-    정한 기사를 갈래마다 RULE_CAP_PER_BRANCH건까지만 뽑는다.
+    정한 기사를 갈래마다 RULE_CAP_PER_BRANCH건까지만 뽑는다. rule_caps = {규칙 id: (A 상한, B 상한)}(#342 채점화면 §3-6 —
+    관문 규칙만 (4, 4)) — 그 규칙만 RULE_CAP_PER_BRANCH 대신 이 상한. None이면 종전과 같다.
     반환 {'items': [재료 + slot·seq], 'counts': {갈래: 건수}, 'pool_thin', 'too_small', 'common_urgent'}."""
     used, kws, picked = set(), [], {}
 
@@ -183,7 +218,7 @@ def pick_set(buckets: dict, seed: int, body_ok, kw_of, rule_words_of=None) -> di
                 continue
             rid = c.get('rule_id')
             if name in ('A', 'B') and rid and \
-                    sum(1 for p in picked.get(name, []) + got if p.get('rule_id') == rid) >= RULE_CAP_PER_BRANCH:
+                    sum(1 for p in picked.get(name, []) + got if p.get('rule_id') == rid) >= _rule_cap(rule_caps, rid, name):
                 continue
             kw = kw_of(c)
             if same_event(name, c, kw):
@@ -222,6 +257,13 @@ def pick_set(buckets: dict, seed: int, body_ok, kw_of, rule_words_of=None) -> di
     counts['D'] = sum(len(picked.get('D' + lv, [])) for lv in ('긴급', '보통', '참고'))
     return {'items': items, 'counts': counts, 'pool_thin': (na + nb) < POOL_THIN_AB,
             'too_small': len(items) < MIN_SET, 'common_urgent': sum(1 for c in items if c['common'] == '긴급')}
+
+
+def _rule_cap(rule_caps, rid, name) -> int:
+    cap = (rule_caps or {}).get(rid)
+    if not cap:
+        return RULE_CAP_PER_BRANCH
+    return int(cap[0] if name == 'A' else cap[1])
 
 
 def candidate_rule(cand, idx: int, team_id) -> tuple:
