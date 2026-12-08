@@ -1572,6 +1572,76 @@ class TestMinutesViewerVerify(unittest.TestCase):
         ok, why = am.verify_blocks_against_pdf(short, None, pdf=(pdf, ''))
         self.assertIs(ok, False, why)
 
+    def test_opening_slip_needs_pdf_with_same_slip(self):
+        """#248-보론4: 위원장이 차수를 잘못 말한 회의(57847) — 그 회의 PDF 도 같은 착오를 적고 본문이 양방향으로 겹칠 때만 통과."""
+        import assembly_minutes as am
+        slip = '성원이 되었으므로 제418회 국회(정기회) 제5차 과학기술정보방송통신위원회를 개회하겠습니다.'
+        right = slip.replace('제5차', '제8차')
+        body = self._blocks(0, 120)
+        blocks = [{'name': '장', 'pos': '위원장', 'text': '의석을 정돈하여 주시기 바랍니다. ' + slip}] + body
+        self.assertEqual(am._opening_session(blocks), ('418', '5'))
+
+        def pdf(opening, head='제418회-과학기술정보방송통신제8차(2024년10월15일) 1', bl=body):
+            # 2026-11 임시회의록 PDF 꼴: '◯' 가 한 줄에 홀로, 발언자 표지는 첫 문단 뒤
+            return (head + '\r\n의사일정\r\n1. 안건\r\n(10시02분 개의)\r\n◯\r\n의석을 정돈하여 주시기 바랍니다.\r\n' + opening
+                    + '\r\n위원장 장\r\n' + '\r\n'.join('◯갑 위원 ' + b['text'] for b in bl), '')
+
+        ok, why = am.verify_blocks_against_pdf(blocks, None, pdf=pdf(slip), title=self.T8)
+        self.assertIs(ok, True, why)
+        self.assertIn('발언 착오', why)
+        self.assertIn('제5차', why)
+        # 쪽머리를 못 읽는 PDF(2024년 꼴)여도 통과 — 쪽머리는 읽히는데 다를 때만 쓴다
+        self.assertIs(am.verify_blocks_against_pdf(blocks, None, pdf=pdf(slip, head='깨진 머리'), title=self.T8)[0], True)
+        # 그 회의 PDF 의 개회 발언이 제목 쪽 회차 = 뷰어 본문이 다른 회의다 → 본문이 겹쳐도 불일치(종전과 같다)
+        ok, why = am.verify_blocks_against_pdf(blocks, None, pdf=pdf(right), title=self.T8)
+        self.assertIs(ok, False, why)
+        self.assertIn('PDF 개회 발언은 제418회 제8차', why)
+        # PDF 개회 발언을 못 읽음 / PDF 쪽머리가 다른 회의 / 본문이 다른 회의 / PDF 를 못 씀 → 모두 불일치
+        ok, why = am.verify_blocks_against_pdf(blocks, None, pdf=pdf('제5차 회의를 개회하겠습니다.'), title=self.T8)
+        self.assertIs(ok, False, why)
+        self.assertIn('못 읽음', why)
+        ok, why = am.verify_blocks_against_pdf(
+            blocks, None, pdf=pdf(slip, head='제418회-과학기술정보방송통신제5차(2024년10월8일) 1'), title=self.T8)
+        self.assertIs(ok, False, why)
+        self.assertIn('쪽머리', why)
+        ok, why = am.verify_blocks_against_pdf(blocks, None, pdf=pdf(slip, bl=self._blocks(1000, 1200)), title=self.T8)
+        self.assertIs(ok, False, why)
+        self.assertIn('PDF 개회 발언은 같으나', why)
+        ok, why = am.verify_blocks_against_pdf(blocks, None, pdf=('짧다', ''), title=self.T8)
+        self.assertIs(ok, False, why)
+        self.assertIn('PDF로 확인 못 함', why)
+        # 몇 블록짜리 본문 + 같은 착오 회차: 뷰어→PDF 는 높아도 역방향이 낮아 불일치(앞 30자 표본으로는 보지 않는다)
+        tiny = [blocks[0]] + body[:1]
+        ok, why = am.verify_blocks_against_pdf(tiny, None, pdf=pdf(slip), title=self.T8)
+        self.assertIs(ok, False, why)
+        # 제목을 안 주면(오프라인 경로) 회차를 보지 않는다 — 종전 흐름
+        self.assertIs(am.verify_blocks_against_pdf(blocks, None, pdf=pdf(right))[0], True)
+        # 읽는 함수
+        self.assertEqual(am._pdf_opening_session(pdf(slip)[0]), ('418', '5'))
+        self.assertEqual(am._pdf_head_session(pdf(slip)[0]), ('418', '8'))
+        self.assertIsNone(am._pdf_head_session('깨진 머리\r\n제418회국회 과학기술정보방송통신위원회회의록 제 8 호'))
+        self.assertIsNone(am._pdf_opening_session('표지만 있고 발언 표지가 없는 글'))
+
+    def test_pdftotext_found_in_user_profile(self):
+        """#248-보론4: SYSTEM 계정 예약 작업은 사용자 PATH 의 pdftotext 를 못 찾는다 → 저장소가 놓인 사용자 폴더의 WinGet Poppler."""
+        import tempfile
+        import press_ingest as pi
+        self.assertEqual(pi._profile_local_appdata('C:\\Users\\someone\\Desktop\\repo\\press_ingest.py'),
+                         'C:\\Users\\someone\\AppData\\Local')
+        self.assertEqual(pi._profile_local_appdata('D:\\work\\repo\\press_ingest.py'), '')
+        self.assertEqual(pi._profile_local_appdata('/home/runner/work/repo/press_ingest.py'), '')
+        with tempfile.TemporaryDirectory() as root:
+            made = []
+            for ver in ('poppler-24.08.0', 'poppler-25.07.0'):
+                d = os.path.join(root, 'Microsoft', 'WinGet', 'Packages', 'oschwartz10612.Poppler_Microsoft.Winget.Source_x',
+                                 ver, 'Library', 'bin')
+                os.makedirs(d)
+                made.append(os.path.join(d, 'pdftotext.exe'))
+                open(made[-1], 'wb').close()
+            self.assertEqual(pi._winget_poppler('pdftotext.exe', roots=['', root]), made[-1])   # 빈 폴더는 건너뛰고 높은 판
+            self.assertEqual(pi._winget_poppler('pdftoppm.exe', roots=[root]), '')
+            self.assertEqual(pi._winget_poppler('pdftotext.exe', roots=[os.path.join(root, '없는폴더')]), '')
+
 
 class TestKmccPdfWait(unittest.TestCase):
     """#307: 의사일정 PDF 를 못 읽으면 제목 한 줄을 바로 보내지 않고 2시간 동안 매 실행 다시 읽는다."""

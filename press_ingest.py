@@ -331,6 +331,35 @@ def _find_pdftotext() -> str:
     ):
         if cand and os.path.exists(cand):
             return cand
+    return _winget_poppler('pdftotext.exe')
+
+
+def _profile_local_appdata(path: str) -> str:
+    """'C:\\Users\\<이름>\\…' 아래 경로 → 그 사용자의 'C:\\Users\\<이름>\\AppData\\Local', 아니면 ''. (문자열만 본다)"""
+    mm = re.match(r'^([A-Za-z]:\\Users\\[^\\]+)\\', path or '')
+    return (mm.group(1) + '\\AppData\\Local') if mm else ''
+
+
+def _winget_poppler(exe: str, roots=None) -> str:
+    """WinGet 으로 **사용자 폴더**에 깔린 Poppler 실행 파일 경로(없으면 '').
+    …\\AppData\\Local\\Microsoft\\WinGet\\Packages\\oschwartz10612.Poppler_*\\poppler-*\\Library\\bin 은 그 사용자의 PATH 에만
+    걸려 있어 SYSTEM 계정으로 도는 예약 작업(회사 PC 정부 체인)은 which 로 못 찾는다 — 회사 PC 예약 로그에 2026-09-05~12-07
+    「pdftotext 추출 실패(0자)」 512줄, 회의록 뷰어 대조는 늘 「검증 불가」·PDF 폴백은 0블록이었다(#248-보론4). 지금 계정의 LOCALAPPDATA 와
+    **이 파일이 놓인 사용자 폴더**(<드라이브>:\\Users\\<이름>) 둘을 본다 — 사용자 이름을 코드에 적지 않는다(#178).
+    roots(시험용)를 주면 그 폴더들만 본다."""
+    try:
+        import glob
+        if roots is None:
+            roots = [os.environ.get('LOCALAPPDATA', ''), _profile_local_appdata(os.path.abspath(__file__))]
+        for root in roots:
+            if not root:
+                continue
+            hits = sorted(glob.glob(os.path.join(root, 'Microsoft', 'WinGet', 'Packages', 'oschwartz10612.Poppler_*',
+                                                 'poppler-*', 'Library', 'bin', exe)))
+            if hits:
+                return hits[-1]
+    except Exception:
+        pass
     return ''
 
 

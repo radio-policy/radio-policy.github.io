@@ -540,23 +540,44 @@ def verify_blocks_against_pdf(blocks: list, pdf_url: str, sample: int = 6, pdf=N
     반환 (ok, detail): ok=True 일치 / False 불일치 / None 판정 불가(PDF 없음·다운로드 실패·너무 짧음).
     방법: 가장 긴 블록 sample 개의 앞 VERIFY_PROBE_CHARS 자(공백 제거)를 PDF 텍스트(공백 제거)에서 찾아
     적중률 VERIFY_OK_RATIO 이상이면 일치. pdf=(텍스트, 오류) 를 주면(fetch_pdf_text 결과) 재다운로드 없음.
-    title(회의 제목 '제22대 제418회 제3차 …')을 주면 뷰어 개회 발언의 회수·차수와 먼저 견준다."""
+    title(회의 제목 '제22대 제418회 제3차 …')을 주면 뷰어 개회 발언의 회수·차수와 먼저 견준다 — 다르면 불일치이고,
+    PDF 개회 발언이 뷰어와 같은 회차(위원장의 발언 착오)이면서 본문 대조까지 통과할 때만 일치다(detail 에 '발언 착오')."""
     if not blocks:
         return None, '블록 없음'
     # 개회 발언의 회수·차수(2026-10-01 Fable 재검토, #248-보론2) — 뷰어 첫 블록들의 "제418회 국회(정기회) … 제5차"가 회의 제목의
-    # 회수·차수와 **읽히는데 다르면** 다른 회의 본문이다(PDF 가 없어도 판정된다). 22대 상임위 165회의 실측: 읽힘 159·다름 0.
+    # 회수·차수와 **읽히는데 다르면** 다른 회의 본문으로 본다(PDF 가 없어도 판정된다). 22대 상임위 165회의 실측: 읽힘 159·다름 0.
     # 표본·조각 겹침은 짧은 진행 회의("의석을 정돈… 가결되었음을 선포합니다")끼리는 서로 통과하므로(아래) 이 대조가 먼저다.
+    # **단 하나의 예외 — 위원장이 차수를 잘못 말한 회의(2026-12-08, #248-보론4)**: 57847(제439회 제2차 법안소위, 2026-11-27)은
+    # 소위원장 직무대리가 개회 때 「제3차」라고 말했을 뿐 본문·안건 22건·PDF 가 모두 그 회의였는데 이 대조에 걸려 매일 빠졌다.
+    # 다를 때는 **그 회의의 PDF 가 같은 착오를 그대로 적고 있고**(PDF 개회 발언 회차 == 뷰어 개회 발언 회차) **본문 조각 겹침이
+    # 양방향으로 통과할 때만** 같은 회의로 본다. 다른 회의 본문이 온 것이면 그 회의의 PDF 개회 발언은 제목 쪽 회차다
+    # (170회의 실측: PDF 개회 발언 읽힘 162·제목과 다름 0·뷰어와 다름 0) — 그래서 이 예외는 짧은 진행 회의끼리의 오통과를
+    # 다시 열지 않는다(다른 회의 2,886쌍 재실측: 받아들임 3 그대로). PDF 를 못 쓰거나(없음·2,000자 미만) PDF 개회 발언을 못 읽으면
+    # 종전대로 불일치다. **뷰어 머리 제목·날짜가 맞는 것은 근거가 못 된다**(2017년 오응답은 머리는 맞고 본문만 다른 회의였다, #120-보론).
     st, so = _title_session(title), _opening_session(blocks)
-    if st and so and st != so:
-        return False, '개회 발언 제%s회 제%s차 ≠ 회의 제%s회 제%s차' % (so + st)
+    slip = bool(st and so and st != so)
+    neq = ('개회 발언 제%s회 제%s차 ≠ 회의 제%s회 제%s차' % (so + st)) if slip else ''
     if pdf is None:
         pdf = fetch_pdf_text(pdf_url)
     txt, err = pdf
+    hay = '' if err else _squash(txt)
+    if not err and len(hay) < VERIFY_MIN_PDF_CHARS:
+        err = 'PDF 텍스트 %d자 < %d' % (len(hay), VERIFY_MIN_PDF_CHARS)
     if err:
-        return None, err
-    hay = _squash(txt)
-    if len(hay) < VERIFY_MIN_PDF_CHARS:
-        return None, 'PDF 텍스트 %d자 < %d' % (len(hay), VERIFY_MIN_PDF_CHARS)
+        return (False, '%s · PDF로 확인 못 함(%s)' % (neq, err)) if slip else (None, err)
+    if slip:
+        sp = _pdf_opening_session(txt)
+        if sp != so:
+            return False, '%s · %s' % (neq, ('PDF 개회 발언은 제%s회 제%s차' % sp) if sp else 'PDF 개회 발언을 못 읽음')
+        hd = _pdf_head_session(txt)
+        if hd and hd != st:                  # PDF 쪽머리가 읽히는데 제목과 다르면 PDF 자체가 다른 회의다
+            return False, '%s · PDF 쪽머리도 제%s회 제%s차' % ((neq,) + hd)
+        # 본문은 앞 30자 표본이 아니라 **조각 겹침 양방향**으로만 본다 — 표본은 몇 블록짜리 진행 회의가 긴 회의 PDF 에
+        # 2/3 로 통과한 실측(52354)이 있고, 착오로 말한 차수가 같은 회기의 다른 소위 회의와 우연히 겹칠 수 있다.
+        cov, back = _ngram_coverage(blocks, hay), _ngram_back_coverage(blocks, hay)
+        same = cov >= VERIFY_NGRAM_OK and back >= VERIFY_NGRAM_BACK_OK
+        return same, '%s %s 조각 겹침 %.2f·역방향 %.2f, PDF %d자' % (
+            neq, '— PDF 개회 발언도 같아 발언 착오로 봄 ·' if same else '· PDF 개회 발언은 같으나', cov, back, len(hay))
     longest = sorted(blocks, key=lambda b: len(b.get('text') or ''), reverse=True)[:sample]
     probes = []
     for b in longest:
@@ -607,6 +628,29 @@ def _opening_session(blocks: list):
     head = _squash(' '.join((b.get('text') or '') for b in (blocks or [])[:4]))[:600]
     mm = _SESSION_OPEN_RE.search(head)
     return ((mm.group(1) or mm.group(2)), mm.group(3)) if mm else None
+
+
+PDF_OPEN_SCAN_CHARS = 4000       # 첫 '◯' 뒤로 이만큼(공백 제거 전)에서 개회 발언을 찾는다
+# PDF 쪽머리 "제439회-과학기술정보방송통신소위제2차(2026년11월27일) 1" — 공백 없이 본다(2025-09 이후 PDF 에서 읽힌다,
+# 2024년 PDF 는 이 줄이 깨져 나온다: 170회의 중 128 읽힘·제목과 다름 0)
+_PDF_HEAD_RE = re.compile(r'제(\d+)회-[^\n(]{2,40}?제(\d+)차\(\d{4}년')
+
+
+def _pdf_opening_session(pdf_text: str):
+    """PDF 원문의 개회 발언 → (회수, 차수) or None. 첫 '◯'(첫 발언) 뒤만 본다 — 그 앞은 표지·의사일정이다.
+    뷰어 쪽 _opening_session 과 같은 정규식(170회의 실측: 읽힘 162, 제목·뷰어 개회 발언과 다른 것 0)."""
+    t = pdf_text or ''
+    i = t.find('◯')
+    if i < 0:
+        return None
+    mm = _SESSION_OPEN_RE.search(_squash(t[i:i + PDF_OPEN_SCAN_CHARS])[:900])
+    return ((mm.group(1) or mm.group(2)), mm.group(3)) if mm else None
+
+
+def _pdf_head_session(pdf_text: str):
+    """PDF 첫 줄 쪽머리 → (회수, 차수) or None(못 읽음). 읽히는데 제목과 다를 때만 쓴다(못 읽는 것은 흠이 아니다)."""
+    mm = _PDF_HEAD_RE.search((pdf_text or '')[:400].replace(' ', ''))
+    return (mm.group(1), mm.group(2)) if mm else None
 
 
 def _ngram_back_coverage(blocks: list, hay: str) -> float:
@@ -2007,6 +2051,9 @@ def fetch_verified_blocks(m: dict):
             blocks, src = fixed, 'PDF(뷰어 불일치)'
         elif ok is None:
             print('  [뷰어 검증 불가·뷰어 사용] %s (%s)' % (m['title'][:44], detail))
+        elif '발언 착오' in (detail or ''):
+            # 개회 발언 차수가 제목과 다르지만 PDF 도 같은 착오를 적고 본문이 일치(#248-보론4) — 로그에 남긴다
+            print('  [개회 발언 차수 착오·뷰어 사용] %s (%s)' % (m['title'][:44], detail))
     return blocks, src
 
 
