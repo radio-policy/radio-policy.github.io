@@ -342,6 +342,98 @@ class TestLateTeamOnly(ta._AudBase):
         self.assertEqual(self.db.rows('team_urgency'), [], '관문 규칙이 없으면 팀 전용 기사에 팀 행을 만들지 않는다')
 
 
+SET20N = dict(SET20, level='보통')      # 12-08 설계 §13 V1 — 관문 규칙을 보통으로 내림
+
+
+class TestLateTeamOnlyNormal(ta._AudBase):
+    """시험 4(12-08 채점화면 설계 §13): 관문 규칙이 **보통**일 때 팀 전용 기사(origin='team') → 'late'가 그 팀 't' 단위 보통 큐로,
+    같은 사건의 앞선 팀 전용 기사가 그 단위에 이미 나갔으면(_aud_team_sent) 억제. 앞 시험(TestLateTeamOnly)은 관문 긴급 전제."""
+    RULES = {'m20_gate': SET20N, 'm20_word': WORD20}
+
+    def setUp(self):
+        super().setUp()
+        self.sent = []
+        for p in (mock.patch.object(crawler, '_TEAM_URGENCY_RULES', {20: [WORD20, SET20N]}),
+                  mock.patch.object(crawler, '_RULES_LOADED_AT', datetime.now(timezone.utc) - timedelta(hours=1)),
+                  mock.patch.object(crawler.anthropic, 'Anthropic', lambda **kw: 'fake-client'),
+                  mock.patch.object(crawler, '_judge_sentence_batch',
+                                    lambda client, sentence, rows: ({k: (True, '판정') for k, _ in enumerate(rows, 1)}, 0.003)),
+                  mock.patch.object(crawler, '_add_run_cost', lambda rows: None),
+                  mock.patch.object(crawler.notify, 'send_telegram', lambda text, **kw: self.sent.append(text) or True),
+                  mock.patch.dict(crawler._TEAM_NEWS, {'settings': None, 'names': {}}, clear=True),
+                  mock.patch.dict(crawler._SENTENCE_RUN, {'judged': 0, 'nokey_logged': False, 'broken': False},
+                                  clear=True)):
+            p.start()
+            self.addCleanup(p.stop)
+
+    TITLE = '이통사 관문낱말 가족결합 개편 판촉 기사'
+
+    def _tables(self, subs, prior=False):
+        art = dict(ta._nf('x1', self.TITLE + ' 후속', 0.2, urgency='참고', origin='team'), url=_nurl(OID_OK, 7),
+                   content=ta.BODY, screen_text='관문낱말 요금 혜택', summary=None)
+        v = {'rule_id': 'm20_gate', 'sentence_rev': 1, 'news_id': 'id-x1', 'team_id': 20, 'status': 'pending',
+             'verdict': None, 'reason': '', 'input_kind': '', 'model': '', 'cost_usd': 0, 'attempts': 0,
+             'requested_by': None, 'created_at': (datetime.now(timezone.utc) - timedelta(hours=0.1)).isoformat(),
+             'judged_at': None}
+        t = {'news_feed': [art], 'urgency_rule_verdicts': [v], 'team_urgency': [], 'team_news_settings': [_setting20()],
+             'telegram_subscribers': subs, 'teams': TEAMS20, 'subscriber_alert_log': [], 'subscriber_queue': []}
+        if prior:                    # 2시간 전 같은 사건의 팀 전용 기사 — 그 팀에 보통으로 이미 나감
+            p = dict(ta._nf('p0', self.TITLE, 2, urgency='참고', origin='team'), url=_nurl(OID_OK, 8),
+                     content=ta.BODY, screen_text='관문낱말 요금 혜택', summary=None)
+            t['news_feed'].append(p)
+            t['team_urgency'].append({'news_id': 'id-p0', 'team_id': 20, 'urgency': '보통', 'source': 'rule',
+                                      'rule_id': 'm20_gate'})
+            t['subscriber_alert_log'].append({'audience': 't:20', 'channel': '보통', 'news_id': 'id-p0', 'outcome': 'sent',
+                                              'created_at': (datetime.now(timezone.utc) - timedelta(hours=2)).isoformat(),
+                                              'note': ''})
+        return t
+
+    def _run(self, subs, prior=False):
+        self.db = ta.FakeDb(self._tables(subs, prior))
+        with mock.patch.object(crawler, 'sb', self.db):
+            ta._quiet(crawler._process_open_sentence_rows)
+            n, out = ta._quiet(crawler.run_audience_alerts, 'late')
+        return n, out
+
+    def test_normal_gate_goes_to_team_normal_queue(self):
+        n, out = self._run([ta._sub(20, level='normal'), ta._sub(division='MNO사업부', level='normal'), ta._sub(2)])
+        self.assertEqual([{k: r[k] for k in ('news_id', 'team_id', 'urgency', 'source', 'rule_id')}
+                          for r in self.db.rows('team_urgency')],
+                         [{'news_id': 'id-x1', 'team_id': 20, 'urgency': '보통', 'source': 'rule', 'rule_id': 'm20_gate'}])
+        self.assertEqual([(r['audience'], r['level'], r['news_url']) for r in self.queue()],
+                         [('t:20', '보통', _nurl(OID_OK, 7))], '보통 채널, 실장 단위·다른 팀에는 가지 않는다\n' + out)
+        self.assertEqual(n, 0, '반환은 긴급 행 수 — 보통은 즉시 배달을 부르지 않는다')
+
+    def test_normal_gate_same_event_after_sent_is_held(self):
+        n, out = self._run([ta._sub(20, level='normal')], prior=True)
+        self.assertEqual(self.queue('t:20'), [], '같은 사건의 팀 전용 기사가 이미 나갔으면 억제(_aud_team_sent)\n' + out)
+        self.assertEqual([(r['news_id'], r['channel'], r['outcome']) for r in self.alog('t:20') if r['news_id'] == 'id-x1'],
+                         [('id-x1', '보통', 'suppressed')])
+        self.assertEqual(n, 0)
+
+    def test_normal_gate_prior_not_sent_is_not_held(self):
+        """대조 — 같은 사건의 앞 기사가 있어도 그 단위에 나간 기록이 없으면(_aud_team_sent 비어 있음) 억제하지 않는다."""
+        self.db = ta.FakeDb(self._tables([ta._sub(20, level='normal')], prior=True))
+        self.db.tables['subscriber_alert_log'] = []
+        with mock.patch.object(crawler, 'sb', self.db):
+            ta._quiet(crawler._process_open_sentence_rows)
+            _n, out = ta._quiet(crawler.run_audience_alerts, 'late')
+        self.assertEqual([(r['audience'], r['level'], r['news_url']) for r in self.queue()],
+                         [('t:20', '보통', _nurl(OID_OK, 7))], out)
+
+    def test_normal_gate_two_same_event_in_run_grouped(self):
+        """같은 회차에 같은 사건 팀 전용 기사 둘 → 보통 큐 한 줄(묶음)."""
+        t = self._tables([ta._sub(20, level='normal')])
+        a2 = dict(t['news_feed'][0], id='id-x2', url=_nurl(OID_OK, 9), title=self.TITLE + ' 추가 보도')
+        t['news_feed'].append(a2)
+        t['urgency_rule_verdicts'].append(dict(t['urgency_rule_verdicts'][0], news_id='id-x2'))
+        self.db = ta.FakeDb(t)
+        with mock.patch.object(crawler, 'sb', self.db):
+            ta._quiet(crawler._process_open_sentence_rows)
+            _n, out = ta._quiet(crawler.run_audience_alerts, 'late')
+        self.assertEqual(len(self.queue('t:20', '보통')), 1, out)
+
+
 class TestLateRelax(unittest.TestCase):
     def test_late_relax_only_for_own(self):
         ctx = {'late_ok': {(20, 'n'): {'m20_min'}},
