@@ -171,6 +171,27 @@ class TestSampleSave(_CollectBase):
         self.assertEqual(st['sample'], 0)
         self.assertNotIn('표본', crawler.teamonly_note())
 
+    def test_sample_source_from_log(self):
+        """§12 F4 — 후보 기록의 매체 이름(source)이 있으면 표본 행의 출처로, 없으면(옛 행) 지금처럼 주소로."""
+        self.results = {}
+        log = [self._log(k, 30, source='조선일보') for k in (1, 3)] + [self._log(k, 30) for k in (4, 5)]
+        db = self._db(team_news_settings=[_setting20(sample_words=['표본낱말'], sample_per_day=20)], team_candidate_log=log)
+        with mock.patch.object(crawler, 'sb', db):
+            ta._quiet(crawler.collect_team_only)
+        src = {r['url']: r.get('source') for r in db.tables['news_feed'] if r.get('origin') == 'team'}
+        self.assertEqual({src[_nurl(OID_OK, k)] for k in (1, 3)}, {'조선일보'})
+        self.assertEqual({src[_nurl(OID_OK, k)] for k in (4, 5)}, {'네이버뉴스'}, '칸 없는 옛 행은 그대로')
+
+    def test_candidate_log_keeps_source(self):
+        """§12 F4 — 후보 기록에 매체 이름을 같이 넣는다."""
+        self.results = {'검색어가': [self._art(OID_OK, 1, '이통사 관문낱말 개편 발표 기사', 40),
+                                    self._art(OID_OK, 2, '이통사 다른 소식 기사', 40, snippet='다른 소식')]}
+        db = self._db()
+        with mock.patch.object(crawler, 'sb', db):
+            ta._quiet(crawler.collect_team_only)
+        self.assertEqual({r['url']: r.get('source') for r in db.tables['team_candidate_log']},
+                         {_nurl(OID_OK, 1): '조선일보', _nurl(OID_OK, 2): '조선일보'})
+
 
 class TestGate0AndDup(_CollectBase):
     def test_gate0_alert_once(self):
@@ -191,11 +212,16 @@ class TestGate0AndDup(_CollectBase):
         self.assertEqual(len([s for s in self.sent if '관문 규칙 없음' in s]), 1, '같은 날 두 번째는 안 보낸다')
         self.assertTrue(db.rows('team_candidate_log', url=_nurl(OID_OK, 1)), '후보 기록은 계속(표본 재료)')
 
+    def _dup_db(self, u, title='가로챈 기사 제목입니다'):
+        return self._db(news_feed=[{'id': 't1', 'url': u, 'title': title, 'origin': 'team'}],
+                        team_candidate_log=[{'team_id': 20, 'url': u, 'title': title, 'seen_at': datetime.now(timezone.utc).isoformat(),
+                                             'gate_hit': True, 'saved': True, 'common_dup_at': None}])
+
     def test_teamdup_counts_only(self):
-        """시험 13 — 공통 후보 url이 팀 전용 행과 같으면 teamdup=1, 로그엔 건수만."""
+        """시험 13 — 공통 후보 url이 팀 전용 행과 같으면 teamdup=1, 로그엔 건수만, 후보 기록에 common_dup_at(§12 F2)."""
         self.results = {}
         u = _nurl(OID_OK, 5)
-        db = self._db(news_feed=[{'id': 't1', 'url': u, 'title': '가로챈 기사 제목입니다', 'origin': 'team'}])
+        db = self._dup_db(u)
         crawler._TEAM_NEWS['common_known'] = [u, 'https://x/other']
         with mock.patch.object(crawler, 'sb', db):
             st, out = ta._quiet(crawler.collect_team_only)
@@ -203,6 +229,51 @@ class TestGate0AndDup(_CollectBase):
         self.assertIn(' teamdup=1', crawler.teamonly_note())
         self.assertNotIn('가로챈 기사', out, 'Actions 로그엔 제목 없음')
         self.assertTrue(any('가로챈 기사' in s for s in self.sent), '제목은 운영자 봇')
+        self.assertIsNotNone(db.rows('team_candidate_log', url=u)[0].get('common_dup_at'), '처음 찾은 시각을 남긴다')
+
+    def test_teamdup_same_url_second_run_no_alert(self):
+        """§12 F2 — 같은 url은 두 번째 실행에서 다시 알리지 않고 teamdup도 0(이번에 새로 찍힌 수). 하루 한 번 제한은 없다."""
+        self.results = {}
+        u, u2 = _nurl(OID_OK, 5), _nurl(OID_OK, 6)
+        db = self._dup_db(u)
+        db.tables['news_feed'].append({'id': 't2', 'url': u2, 'title': '둘째 가로챈 기사', 'origin': 'team'})
+        db.tables['team_candidate_log'].append({'team_id': 20, 'url': u2, 'title': '둘째 가로챈 기사', 'gate_hit': True,
+                                                'saved': True, 'seen_at': datetime.now(timezone.utc).isoformat()})
+        with mock.patch.object(crawler, 'sb', db):
+            crawler._TEAM_NEWS['common_known'] = [u]
+            ta._quiet(crawler.collect_team_only)
+            first = db.rows('team_candidate_log', url=u)[0]['common_dup_at']
+            crawler._TEAM_NEWS.update(settings=None, common_known=[u])
+            st, _ = ta._quiet(crawler.collect_team_only)
+            self.assertEqual(st['dup'], 0, '이미 찍힌 url — 새로 찍힌 수 0')
+            self.assertEqual(db.rows('team_candidate_log', url=u)[0]['common_dup_at'], first, '처음 시각 그대로')
+            crawler._TEAM_NEWS.update(settings=None, common_known=[u, u2])
+            st, _ = ta._quiet(crawler.collect_team_only)
+            self.assertEqual(st['dup'], 1, '같은 날이라도 새 url은 센다')
+        dup_msgs = [s for s in self.sent if '공통 후보와 겹침' in s]
+        self.assertEqual(len(dup_msgs), 2, '첫 url 한 번 + 새 url 한 번')
+        self.assertNotIn('가로챈 기사 제목입니다', dup_msgs[1], '둘째 알림엔 새로 찍힌 것만')
+        self.assertIn('둘째 가로챈 기사', dup_msgs[1])
+
+    def test_teamdup_title_match(self):
+        """§12 F1 — url은 달라도 제목이 같아 공통 경로가 버린 후보(common_known_titles)도 센다."""
+        self.results = {}
+        u = _nurl(OID_OK, 5)
+        db = self._dup_db(u, title='제목만 같은 가로챔 기사')
+        crawler._TEAM_NEWS['common_known'] = []
+        crawler._TEAM_NEWS['common_known_titles'] = ['제목만 같은 가로챔 기사', '상관없는 제목']
+        with mock.patch.object(crawler, 'sb', db):
+            st, out = ta._quiet(crawler.collect_team_only)
+        self.assertEqual(st['dup'], 1)
+        self.assertNotIn('제목만 같은', out, 'Actions 로그엔 제목 없음')
+        self.assertIsNotNone(db.rows('team_candidate_log', url=u)[0].get('common_dup_at'))
+
+    def test_main_remembers_title_dropped(self):
+        """§12 F1 — main()이 제목으로 버린 후보의 제목을 기억한다(소스 고정)."""
+        import inspect
+        src = inspect.getsource(crawler.main)
+        self.assertIn("_TEAM_NEWS['common_known_titles']", src)
+        self.assertIn("it.get('title') in existing_titles", src)
 
     def test_no_settings_no_dup_query(self):
         db = self._db(team_news_settings=[])
@@ -273,12 +344,42 @@ class TestOriginGuardsGrading(unittest.TestCase):
         g = lambda n: inspect.getsource(getattr(crawler, n))
         self.assertIn("sb.table('news_feed').select(_GRADING_POOL_COLS).eq('origin', 'team')", g('_team_only_pool'))
         self.assertIn(".eq('origin', 'team').in_('url', part)", g('_team_dup_check'))
+        self.assertIn(".eq('origin', 'team').in_('title', part)", g('_team_dup_check'))
         self.assertIn('_team_only_pool(tid, since)', g('_team_only_catchup'))
         self.assertIn('_team_only_pool(team_id, pool_from)', g('compose_grading_set'))
         with open(os.path.join(_ROOT, 'tools_team_backfill.py'), encoding='utf-8') as f:
             bf = f.read()
         self.assertNotIn("table('news_feed')", bf, '백필 도구는 news_feed를 직접 읽지 않는다(크롤러 함수만)')
         self.assertIn('requested_by=crawler.SENTENCE_REQUEUE_BY', bf)
+
+
+# ── §12 F3 — 지금 꺼진 관문 규칙을 되살리는 후보도 팀 전용 항목을 판정 계획에 넣는다 ──────────────────────
+class TestTrialGateFromSettings(unittest.TestCase):
+    def test_plan_includes_team_only_for_disabled_gate(self):
+        news = {'a': {'id': 'a', 'title': '관문낱말 팀 전용 기사', 'origin': 'team', 'screen_text': '', 'summary': ''},
+                'b': {'id': 'b', 'title': '관문낱말 공통 기사', 'origin': None, 'screen_text': '', 'summary': ''}}
+        cand = {k: v for k, v in SET20.items() if k not in ('id', 'team_id', 'sentence_rev')}
+        cand.update(rule_id='m20_gate', enabled=True)     # 후보는 rule_id로 기존 규칙을 가리킨다(화면이 지금 꺼진 관문을 되살림)
+        t = {'id': 1, 'set_id': 9, 'team_id': 20, 'kind': 'trial', 'candidates': [cand]}
+        with mock.patch.dict(crawler._TEAM_NEWS, {'settings': {20: _setting20()}, 'names': {}, 'settings_failed': False,
+                                                 'common_known': [], 'common_known_titles': [], 'copied_teams': set()},
+                             clear=True), \
+                mock.patch.object(crawler, '_URGENCY_RULES', []), \
+                mock.patch.object(crawler, '_TEAM_URGENCY_RULES', {20: [WORD20, dict(SET20, sentence='')]}), \
+                mock.patch.object(crawler, '_TEAM_RULES_ENABLED', {'m20_word': WORD20}):   # 관문 규칙 문장을 비운 상태(gate0)
+            self.assertEqual(crawler.team_gate_rules(20, _setting20()), [], '운영 관문은 비어 있다')
+            gate_ids = list((crawler._team_setting(20) or {}).get('gate_rule_ids') or [])
+            plan, err = crawler._trial_plan(t, news, ['a', 'b'], gate_ids)
+        self.assertEqual(err, '')
+        self.assertEqual([sorted(h) for _, _, h in plan], [['a', 'b']], '팀 전용 항목도 계획에 든다(화면 _grEval과 같다)')
+        plan0, _ = crawler._trial_plan(t, news, ['a', 'b'], [])
+        self.assertEqual([h for _, _, h in plan0], [['b']], '관문 id가 없으면 팀 전용 항목 빠짐(고치기 전 꼴)')
+
+    def test_judge_uses_settings_gate_ids(self):
+        import inspect
+        src = inspect.getsource(crawler.judge_grading_trials)
+        self.assertIn("get('gate_rule_ids')", src)
+        self.assertNotIn('team_gate_rules(', src, '판정 계획은 지금 유효한 관문만 넘기지 않는다(§12 F3)')
 
 
 # ── 시험 18 — 팀 전용 × 관문 아닌 규칙의 대기 행 → AI 0, 닫힘 ────────────────────────────────────────

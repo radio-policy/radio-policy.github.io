@@ -795,6 +795,8 @@ create table if not exists public.team_candidate_log (
   gate_hit boolean default false not null,
   saved boolean default false not null,
   sample_tried_at timestamp with time zone,
+  common_dup_at timestamp with time zone,
+  source text,
   constraint team_candidate_log_pkey PRIMARY KEY (team_id, url)
 );
 alter table public.team_candidate_log enable row level security;

@@ -4647,7 +4647,9 @@ def judge_grading_trials(trials: list) -> dict:
             if _TEAM_NEWS.get('settings_failed'):          # 관문을 모르면 팀 전용 항목을 판정하지 않고 다음 실행으로
                 st['left'] += 1
                 continue
-            gate_ids = [r.get('id') for r in team_gate_rules(t['team_id'], _team_setting(t['team_id']))]
+            # 설정의 관문 id 그대로(채점화면 §12 F3) — 켜짐·문장은 후보가 정한다(_trial_plan의 has_sentence). 지금 꺼진 관문을
+            # 화면에서 되살리는 후보도 팀 전용 항목을 판정해야 화면(_grEval)과 같다. 적용 뒤 _rewrite_team_rows는 team_gate_rules 그대로
+            gate_ids = list((_team_setting(t['team_id']) or {}).get('gate_rule_ids') or [])
         plan, err = _trial_plan(t, news, ids, gate_ids)
         if err:
             _trial_finish(t, 'failed', f'후보 형식 오류: {err}')
@@ -5789,6 +5791,7 @@ def _reset_audience_state() -> None:
     _TEAM_NEWS['names'] = {}
     _TEAM_NEWS['settings_failed'] = False
     _TEAM_NEWS['common_known'] = []
+    _TEAM_NEWS['common_known_titles'] = []
     _TEAM_NEWS['copied_teams'] = set()
     _TEAMONLY_STATS.clear()
 
@@ -5830,14 +5833,14 @@ TEAM_CAND_KEEP_DAYS = 30         # team_candidate_log 보관(측정용)
 _TEAM_SETTINGS_COLS = 'team_id,mode,source_oids,search_terms,gate_rule_ids,ops_echo_until,sample_words,sample_per_day'
 _TEAM_ONLY_CAP_MARK = 'team_only_cap_alerted'      # app_config — 상한 알림을 보낸 날 'YYYY-MM-DD'(KST)
 _TEAM_GATE0_MARK = 'team_gate0_alerted'            # app_config — 「관문 규칙 없음」 알림을 보낸 날(채점화면 §6)
-_TEAM_DUP_MARK = 'team_dup_alerted'                # app_config — 「팀 전용이 공통을 가로챔」 알림을 보낸 날(채점화면 §4)
 TEAM_SAMPLE_RUN_MAX = 5          # 실행당 표본 저장 상한(채점화면 §4)
 TEAM_SAMPLE_MIN_AGE_H = 24       # 표본 = 후보 기록에서 처음 본 지 24~72시간(공통 경로가 먼저 판정할 시간 — 가로챔 방지)
 TEAM_SAMPLE_MAX_AGE_H = 72
 TEAM_CATCHUP_RUN_MAX = 20        # 팀 전용 따라잡기 실행당 대기 행 상한(채점화면 §6)
 # 이번 실행의 설정 사본 {team_id: 설정}(None = 아직 안 읽음)·팀 이름 메모·설정 읽기 실패 표시(「행 없음」과 구분 — 채점화면 §3)·
 # 공통 경로가 「이미 있음」으로 버린 후보 url(teamdup, §4)·이번 실행에 적용 복사가 있었던 팀(좁힌 적용 뒤 다시 쓰기, §6)
-_TEAM_NEWS: dict = {'settings': None, 'names': {}, 'settings_failed': False, 'common_known': [], 'copied_teams': set()}
+_TEAM_NEWS: dict = {'settings': None, 'names': {}, 'settings_failed': False, 'common_known': [], 'common_known_titles': [],
+                    'copied_teams': set()}
 _TEAMONLY_STATS: dict = {}                         # 이번 실행 팀 전용 경로 합계(heartbeat 꼬리 teamonly_note)
 
 
@@ -6177,7 +6180,7 @@ def team_sample_candidates(rows: list, words, now, min_age_h=TEAM_SAMPLE_MIN_AGE
     return out
 
 
-_TEAM_CAND_COLS = 'url,title,snippet,oid,published_at,seen_at,gate_hit,saved,sample_tried_at'
+_TEAM_CAND_COLS = 'url,title,snippet,oid,published_at,seen_at,gate_hit,saved,sample_tried_at,source'
 
 
 def _team_sample_today(team_id) -> int:
@@ -6225,7 +6228,7 @@ def _team_sample_one(team_id, setting: dict, *, room: int, t0=None, now=None, ro
             print(f'[팀 전용] 팀 {team_id} 표본 표시 실패(건너뜀): {str(e)[:80]}')
             continue
         st['tried'] += 1
-        src = _domain_source(url)
+        src = r.get('source') or _domain_source(url)      # 후보 기록의 매체 이름(F4) — 옛 행(칸 없음)은 주소로
         c = {'title': r.get('title') or '', 'url': url, 'source': '네이버뉴스' if src == 'naver' else src,
              'published_at': r.get('published_at'), 'snippet': r.get('snippet') or ''}
         if not c['title'] or not _team_known_filter(team_id, [c], oids):
@@ -6302,23 +6305,53 @@ def _team_only_catchup(settings: dict) -> int:
 
 
 def _team_dup_check() -> int:
-    """가로챔 수(채점화면 §4) — 공통 경로가 이번 실행에 「이미 있음」으로 버린 후보 url 중 news_feed에 origin='team'으로 있는 것의 수.
-    **로그·heartbeat에는 건수만**(Actions 로그는 공개), 제목은 운영자 봇 하루 한 번. 조회 실패는 0(무시)."""
-    known = _TEAM_NEWS.get('common_known') or []
-    if not known:
+    """가로챔(채점화면 §4·§12 F1·F2) — 공통 경로가 이번 실행에 「이미 있음」으로 버린 후보 중 news_feed에 origin='team'으로 있는 것
+    (url 일치 **또는 제목 일치** — save_new_items는 제목이 같아도 버린다). 찾은 팀 전용 행의 url마다 team_candidate_log.common_dup_at을
+    **처음 한 번만** 찍고(이미 찍힌 행은 그대로), **이번에 새로 찍힌 것만** 운영자 봇에 제목 목록(같은 url은 다시 안 감 — 하루 한 번
+    제한 없음). W1 점검 = 그 칸이 찬 행 수. 반환 = 이번에 새로 찍힌 url 수(heartbeat teamdup=). **로그에는 건수만**(Actions 로그는
+    공개). 조회·찍기 실패는 0(다음 실행이 다시 찾는다). 후보 기록 행이 없는 팀 전용 행(기록 실패·30일 정리)은 알리지 않는다."""
+    known = sorted({u for u in (_TEAM_NEWS.get('common_known') or []) if u})
+    known_t = sorted({t for t in (_TEAM_NEWS.get('common_known_titles') or []) if t})
+    if not known and not known_t:
         return 0
-    titles = []
+    found = {}                                   # 팀 전용 행 url → 제목
+    # 이번 실행 후보 50개씩 ∧ origin='team' 지정 조회 — 전량 중복 확인(#234 news_known)이 아니다
     try:
-        for part in _chunks(sorted(set(known)), 50):
-            data = sb.table('news_feed').select('title').eq('origin', 'team').in_('url', part).execute().data or []
-            titles += [r.get('title') or '' for r in data]
+        for part in _chunks(known, 50):
+            for r in sb.table('news_feed').select('title,url').eq('origin', 'team').in_('url', part).execute().data or []:
+                if r.get('url'):
+                    found[r['url']] = r.get('title') or ''
+        for part in _chunks(known_t, 50):
+            for r in sb.table('news_feed').select('title,url').eq('origin', 'team').in_('title', part).execute().data or []:
+                if r.get('url'):
+                    found[r['url']] = r.get('title') or ''
     except Exception as e:
         print(f'[팀 전용] 가로챔 조회 실패(무시): {str(e)[:80]}')
         return 0
-    if titles:
-        _once_a_day(_TEAM_DUP_MARK, f'🔁 팀 전용 행이 공통 후보와 겹침 {len(titles)}건(공통 경로가 「이미 있음」으로 버림 — '
-                                    '넓힘 길 재개 조건·W1 점검):\n' + '\n'.join(f'· {t}' for t in titles[:20]))
-    return len(titles)
+    if not found:
+        return 0
+    stamped = set()
+    try:
+        now_iso = datetime.now(timezone.utc).isoformat()
+        for part in _chunks(sorted(found), 50):
+            for r in _db_retry(lambda: sb.table('team_candidate_log').update({'common_dup_at': now_iso}).in_('url', part)
+                               .is_('common_dup_at', 'null').execute(), 'team_candidate_log').data or []:
+                if r.get('url'):
+                    stamped.add(r['url'])
+    except Exception as e:
+        print(f'[팀 전용] 가로챔 기록 실패(무시 — 다음 실행): {str(e)[:80]}')
+        return 0
+    if len(found) > len(stamped):
+        print(f'[팀 전용] 가로챔 {len(found)}건 중 새로 기록 {len(stamped)}건(나머지는 이미 기록됨·후보 기록 없음)')
+    if stamped:
+        titles = [found[u] for u in sorted(stamped)]
+        try:
+            notify.send_telegram(f'🔁 팀 전용 행이 공통 후보와 겹침 {len(titles)}건(공통 경로가 「이미 있음」으로 버림 — '
+                                 '넓힘 길 재개 조건·W1 점검):\n' + '\n'.join(f'· {t}' for t in titles[:20]),
+                                 chat_id=TELEGRAM_CHAT_ID, disable_web_page_preview=True)
+        except Exception as e:
+            print(f'[팀 전용] 가로챔 알림 실패(무시 — 기록은 남음): {str(e)[:80]}')
+    return len(stamped)
 
 
 def _team_only_one(team_id, setting: dict, terms: list, t0: float, room: int) -> dict:
@@ -6366,7 +6399,8 @@ def _team_only_store(team_id, setting: dict, cands: list, *, room: int, t0=None,
     st['gate'] = len(hits)
     # 후보 기록(없던 것만 — 처음 본 때의 관문 적중) — 측정용, 실패해도 저장은 계속
     log_rows = [{'team_id': team_id, 'url': c['url'], 'title': c['title'], 'snippet': c['snippet'], 'oid': c['oid'],
-                 'published_at': c['published_at'], 'gate_hit': c['url'] in hits} for c in cands]
+                 'published_at': c['published_at'], 'gate_hit': c['url'] in hits,
+                 'source': c.get('source') or None} for c in cands]   # 매체 이름 — 표본 저장이 출처로 쓴다(채점화면 §12 F4)
     _, err = _upsert_rows('team_candidate_log', log_rows, 500, on_conflict='team_id,url', ignore_duplicates=True)
     if err:
         print(f'[팀 전용] 팀 {team_id} 후보 기록 일부 실패(무시): {err}')
@@ -7485,6 +7519,9 @@ def main():
     existing_urls, existing_titles = get_existing_urls(all_items)
     # 가로챔 점검(채점화면 §4 teamdup) — 「이미 있음」으로 버린 후보 url만 기억(조회는 collect_team_only가 설정 있는 실행에서만)
     _TEAM_NEWS['common_known'] = [it.get('url') for it in all_items if it.get('url') in existing_urls]
+    # 제목으로 버린 후보(save_new_items seen_titles — news_known_items는 팀 전용 행 제목도 돌려준다, 채점화면 §12 F1)
+    _TEAM_NEWS['common_known_titles'] = [it.get('title') for it in all_items if it.get('title')
+                                         and it.get('url') not in existing_urls and it.get('title') in existing_titles]
 
     new_items = save_new_items(all_items, (existing_urls, existing_titles))
     print(f'[신규] {len(new_items)}건')
