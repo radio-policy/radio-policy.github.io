@@ -268,6 +268,35 @@ class TestGate0AndDup(_CollectBase):
         self.assertNotIn('제목만 같은', out, 'Actions 로그엔 제목 없음')
         self.assertIsNotNone(db.rows('team_candidate_log', url=u)[0].get('common_dup_at'))
 
+    def test_teamdup_title_with_common_row_not_counted(self):
+        """§12 F1′ — 같은 제목의 공통 행(또는 지운 기사)이 있으면 팀 전용 행이 없었어도 버려졌을 후보 → teamdup 0·찍힘 없음."""
+        self.results = {}
+        u = _nurl(OID_OK, 5)
+        for extra in ({'news_feed': {'id': 'c1', 'url': 'https://other.example/a', 'title': '같은 제목 받아쓰기 기사', 'origin': None}},
+                      {'deleted_news': {'url': 'https://gone.example/a', 'title': '같은 제목 받아쓰기 기사'}}):
+            self.sent = []
+            db = self._dup_db(u, title='같은 제목 받아쓰기 기사')
+            for tbl, row in extra.items():
+                db.tables.setdefault(tbl, []).append(row)
+            crawler._TEAM_NEWS.update(settings=None, common_known=[], common_known_titles=['같은 제목 받아쓰기 기사'])
+            with mock.patch.object(crawler, 'sb', db):
+                st, _ = ta._quiet(crawler.collect_team_only)
+            self.assertEqual(st['dup'], 0, list(extra))
+            self.assertIsNone(db.rows('team_candidate_log', url=u)[0].get('common_dup_at'), list(extra))
+            self.assertFalse([s for s in self.sent if '공통 후보와 겹침' in s], list(extra))
+
+    def test_teamdup_title_lookup_only_when_title_hit(self):
+        """§12 F1′ — 제목 확인 조회는 제목 일치가 나온 실행에만(url 갈래만 있을 때 deleted_news 조회 0)."""
+        self.results = {}
+        u = _nurl(OID_OK, 5)
+        db = self._dup_db(u)
+        crawler._TEAM_NEWS.update(settings=None, common_known=[u], common_known_titles=['상관없는 제목'])
+        with mock.patch.object(crawler, 'sb', db):
+            st, _ = ta._quiet(crawler.collect_team_only)
+        self.assertEqual(st['dup'], 1)
+        self.assertFalse([e for e in db.log if e['table'] == 'deleted_news' and any(f[1] == 'title' for f in e['filters'])
+                          and '상관없는 제목' in str(e['filters'])])
+
     def test_main_remembers_title_dropped(self):
         """§12 F1 — main()이 제목으로 버린 후보의 제목을 기억한다(소스 고정)."""
         import inspect

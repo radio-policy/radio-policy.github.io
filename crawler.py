@@ -6321,13 +6321,27 @@ def _team_dup_check() -> int:
             for r in sb.table('news_feed').select('title,url').eq('origin', 'team').in_('url', part).execute().data or []:
                 if r.get('url'):
                     found[r['url']] = r.get('title') or ''
+        by_title = {}                            # 제목 갈래로만 찾은 팀 전용 행 url → 제목
         for part in _chunks(known_t, 50):
             for r in sb.table('news_feed').select('title,url').eq('origin', 'team').in_('title', part).execute().data or []:
-                if r.get('url'):
-                    found[r['url']] = r.get('title') or ''
+                if r.get('url') and r['url'] not in found:
+                    by_title[r['url']] = r.get('title') or ''
     except Exception as e:
         print(f'[팀 전용] 가로챔 조회 실패(무시): {str(e)[:80]}')
         return 0
+    if by_title:
+        # §12 F1′ — 팀 전용 행이 없었어도 버려졌을 후보는 가로챔이 아니다: 같은 제목의 팀 전용 아닌 행이 있거나(T4가 17곳 원문을 살린
+        # 경우 — 공통 행이 먼저 있다) 그 제목을 지운 기사(deleted_news)는 뺀다. 조회는 제목 일치가 나온 실행에만. 실패면 제목 갈래를 버린다
+        try:
+            live, deleted = news_known.title_matches(sb, list(by_title.values()))
+        except Exception as e:
+            print(f'[팀 전용] 가로챔 제목 확인 실패(제목 갈래 건너뜀): {str(e)[:80]}')
+            live, deleted, by_title = {}, set(), {}
+        team_urls = set(by_title) | set(found)
+        for u, t in by_title.items():
+            if t in deleted or any(x not in team_urls for x in live.get(t, [])):
+                continue
+            found[u] = t
     if not found:
         return 0
     stamped = set()
