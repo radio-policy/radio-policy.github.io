@@ -58,7 +58,8 @@ export interface SubPlan {
   normalOn: boolean;             // 이번 실행에서 보통을 평가하나
   normalFromMs: number;          // 보통 구간 시작(워터마크, 없으면 max(오늘 0시, 지금−1시간))
   normalEligible: QueueRow[];
-  normal: QueueRow[];
+  normalUnit: QueueRow[];        // 보통 묶음 대상(같은 단위 긴급 기사 뺌, 태그 거르기 전) — released_at 표시용(#342-보론6, 설계 §15-7)
+  normal: QueueRow[];            // = matchTags(normalUnit, tags)
   moreButton: boolean;           // 주요 뉴스 '더 보기' — 중요+보통 사람에게는 안 붙인다(보통을 이미 받는다)
   teamEligible: QueueRow[];      // 팀 채점 알림(#277) — 태그 거름 없음(평가 = 발송)
 }
@@ -159,6 +160,7 @@ export function planSubscriber(queue: QueueRow[], s: PickSub, o: PickOpts): SubP
     normalOn,
     normalFromMs,
     normalEligible,
+    normalUnit: normalDeliver,
     normal: matchTags(normalDeliver, s.tags),
     moreButton: !isNormal,
     teamEligible,

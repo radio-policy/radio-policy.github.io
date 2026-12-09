@@ -89,3 +89,26 @@ export function holdDropKeys(rows: QueueRow[], lk: HoldLookup): Set<string> {
   }
   return drop;
 }
+
+/**
+ * 「나감」 표시(subscriber_queue.released_at)를 찍을 큐 행 id — #342-보론6, 설계 local_docs/마케팅전략팀_채점화면_설계_261207.md §15-5·§15-7.
+ * 사내판 중계(RPC team_alerts_export)는 이 표시가 있는 행만 내준다 = 외부가 실제로 내보낸 것만.
+ * 긴급 = 평가 대상(urgentEligible) 중 보류 취소(dropKeys) 아닌 것 / 보통 = 묶음 대상(normalUnit, 같은 단위 긴급 기사 뺌).
+ * 둘 다 관심분야 거름 **전**(구독자 개인 설정이 사내 팀원에게 번지지 않게). 받는 단위 행(topic 'news' · audience 있음)만 —
+ * 공통 행·국회·방미통위·팀 채점 알림은 넣지 않는다. `done` = 이 실행에서 이미 찍은 id(다시 쓰지 않음).
+ */
+export function releasedRowIds(
+  urgentEligible: QueueRow[], normalUnit: QueueRow[], dropKeys: Set<string>, done: Set<number>,
+): number[] {
+  const out: number[] = [];
+  for (const r of urgentEligible) {
+    if (r.topic !== 'news' || !r.audience || done.has(r.id)) continue;
+    if (dropKeys.size && dropKeys.has(holdKey(r))) continue;
+    out.push(r.id);
+  }
+  for (const r of normalUnit) {
+    if (r.topic !== 'news' || !r.audience || done.has(r.id)) continue;
+    out.push(r.id);
+  }
+  return out;
+}

@@ -4,7 +4,7 @@ tables           68
 foreign_keys     34
 functions        96
 views             2
-indexes          74
+indexes          75
 triggers         16
 policies        111
 grants          195
@@ -13,4 +13,4 @@ role_settings     5
 cron             16
 storage           2
 vault_names       5
-migrations      213
+migrations      214

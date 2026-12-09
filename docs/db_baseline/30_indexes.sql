@@ -114,6 +114,8 @@ CREATE INDEX subscriber_alert_log_news_idx ON public.subscriber_alert_log USING 
 
 CREATE INDEX subscriber_queue_created_idx ON public.subscriber_queue USING btree (created_at);
 
+CREATE INDEX subscriber_queue_released_idx ON public.subscriber_queue USING btree (audience, released_at) WHERE (released_at IS NOT NULL);
+
 CREATE INDEX team_candidate_log_seen_idx ON public.team_candidate_log USING btree (seen_at);
 
 CREATE INDEX team_grading_items_news_idx ON public.team_grading_items USING btree (news_id);

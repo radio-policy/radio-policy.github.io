@@ -762,6 +762,7 @@ create table if not exists public.subscriber_queue (
   tags text[],
   audience text,
   level text,
+  released_at timestamp with time zone,
   constraint subscriber_queue_pkey PRIMARY KEY (id),
   constraint subscriber_queue_news_shape_check CHECK ((((topic = 'news'::text) AND (audience ~ '^(c|t:[0-9]+|d:.+)$'::text) AND (level = ANY (ARRAY['긴급'::text, '보통'::text])) AND (news_url IS NOT NULL)) OR ((topic = 'team'::text) AND (audience ~ '^t:[0-9]+$'::text) AND (level IS NULL) AND (news_url IS NULL)) OR ((topic <> ALL (ARRAY['news'::text, 'team'::text])) AND (audience IS NULL) AND (level IS NULL)))),
   constraint subscriber_queue_topic_check CHECK ((topic = ANY (ARRAY['urgent'::text, 'assembly'::text, 'kmcc'::text, 'news'::text, 'team'::text])))

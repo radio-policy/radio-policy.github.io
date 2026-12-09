@@ -281,6 +281,23 @@ Deno.test('보통 — 같은 단위에 중요로도 들어간 기사는 보통 �
   deepStrictEqual(pc.normal, []);
 });
 
+Deno.test('normalUnit(#342-보론6) — 보통 묶음 대상(같은 단위 긴급 기사 뺌)·관심분야 거르기 전, normal = matchTags(normalUnit)', () => {
+  const url = 'https://n.example/late-2';
+  const bo = row('news', NOW - 30 * 60 * 1000, { audience: 't:2', level: '보통', news_url: url });
+  const gi = row('news', NOW - 29 * 60 * 1000, { audience: 't:2', level: '긴급', news_url: url });
+  const tagged = row('news', NOW - 20 * 60 * 1000, { audience: 't:2', level: '보통', tags: ['spectrum'] });
+  const plain = row('news', NOW - 10 * 60 * 1000, { audience: 't:2', level: '보통' });
+  const sub = baseSub({ team_id: 2, news_level: 'normal', tags: ['ai'] });
+  const p = planSubscriber([bo, gi, tagged, plain], sub, { dayStartMs: DAY0, nowMs: NOW, immediate: false });
+  deepStrictEqual(ids(p.normalEligible), ids([bo, tagged, plain]));
+  deepStrictEqual(ids(p.normalUnit), ids([tagged, plain]));        // 긴급으로도 간 기사는 빠지고, 태그로 걸러진 행은 남는다
+  deepStrictEqual(ids(p.normal), ids(matchTags(p.normalUnit, sub.tags)));
+  ok(!ids(p.normal).includes(tagged.id));                          // 그 사람 발송분에서는 관심분야로 빠짐
+  // 보통을 평가하지 않으면(즉시 호출) 비어 있다
+  const pi = planSubscriber([bo, gi, tagged, plain], sub, { dayStartMs: DAY0, nowMs: NOW, immediate: true });
+  deepStrictEqual(pi.normalUnit, []);
+});
+
 Deno.test('renderNormalBatch — 머리줄·구간(KST)·번호·빈 줄·news_url 중복 제거', () => {
   const from = Date.parse('2026-09-27T01:25:00Z');   // 10:25 KST
   const a = row('news', from + 30 * 60 * 1000, { audience: 'c', level: '보통', html: '<a href="https://a">가 &amp; 나</a>\n   <i>매체A</i>' });

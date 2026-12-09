@@ -42,7 +42,7 @@ import {
   type QueueRow, maxCreatedAt, planSubscriber, watermarkPatch, renderNormalBatch, renderTeamNotices, fetchAllPages,
 } from '../_shared/subscriber_queue.ts';
 import {
-  type HoldLookup, type HoldTeamRow, holdRecheckRows, holdKey, holdTeamsNeeded, holdDropKeys,
+  type HoldLookup, type HoldTeamRow, holdRecheckRows, holdKey, holdTeamsNeeded, holdDropKeys, releasedRowIds,
 } from '../_shared/subscriber_hold.ts';
 import { deliverToSubscriber, migrateNotice } from '../_shared/subscriber_migrate.ts';
 
@@ -373,6 +373,10 @@ Deno.serve(async (req: Request) => {
     let holdMs = 0;
     let holdNote = '';
     let dropKeys = new Set<string>();
+    // 「나감」 표시(#342-보론6) — 이 실행에서 찍은 큐 행 id·건수(note에 건수만)
+    const released = new Set<number>();
+    let releasedN = 0;
+    let releaseFail = 0;
     try {
       const { data: hc } = await sb.from('app_config').select('value').eq('key', 'subscriber_hold').maybeSingle();
       if (hc?.value) {
@@ -494,6 +498,27 @@ Deno.serve(async (req: Request) => {
         // (urgent → assembly → kmcc, 보통은 평가했을 때만 맨 뒤 last_normal_sent_at). 본문은 watermarkPatch.
         Object.assign(patch, watermarkPatch(plan));
         if (Object.keys(patch).length) await sb.from('telegram_subscribers').update(patch).eq('chat_id', d.chatId);
+        // 「나감」 표시(#342-보론6, 설계 §15-5·§15-7) — 받는 단위 행을 그 구독자 발송 성공 즉시 찍는다(실행 끝에 모으면 함수가
+        // 중간에 죽은 회차의 행이 영영 안 찍힌다 — 워터마크가 이미 넘어가 다시 평가되지 않는다). 실패하면 그 자리에서 한 번만 다시,
+        // 그래도 실패면 note에 건수만(발송·워터마크는 그대로). 나중에 훑어서 찍는 길은 두지 않는다 — 보류 취소(dropKeys)로 뺀 행과
+        // 구별할 수 없어 막은 알림이 사내로 나갈 수 있다.
+        const rel = releasedRowIds(plan.urgentEligible, plan.normalUnit, dropKeys, released);
+        if (rel.length) {
+          let marked = false;
+          for (let attempt = 0; attempt < 2 && !marked; attempt++) {
+            try {
+              const { data, error } = await sb.from('subscriber_queue').update({ released_at: new Date().toISOString() })
+                .in('id', rel).is('released_at', null).select('id');
+              if (error) throw error;
+              for (const id of rel) released.add(id);
+              releasedN += (data || []).length;
+              marked = true;
+            } catch (e) {
+              console.error(`[나감 표시 실패 ${attempt + 1}/2 — 발송은 그대로]`, e);
+            }
+          }
+          if (!marked) releaseFail += rel.length;
+        }
         if (msgs.length) sent++;   // 실제로 보낸 사람만 집계 (워터마크만 전진한 경우는 제외)
       } else failed++;
     }
@@ -502,7 +527,7 @@ Deno.serve(async (req: Request) => {
       key: 'last_subscriber_briefing_run',
       updated_at: new Date().toISOString(),
       // 큐 조회 실패는 note에 남긴다(리뷰 #252-6) — 종전엔 '큐 0'으로 정상처럼 보였다
-      note: `${date} ${hour}시 · 발송 ${sent} · 실패 ${failed} · 대상후보 ${subs.length} · 큐 ${qerr ? '조회 실패' : queue.length}${holdNote}${moved ? ` · 방 번호 옮김 ${moved}` : ''}`,
+      note: `${date} ${hour}시 · 발송 ${sent} · 실패 ${failed} · 대상후보 ${subs.length} · 큐 ${qerr ? '조회 실패' : queue.length}${holdNote}${moved ? ` · 방 번호 옮김 ${moved}` : ''}${releasedN || releaseFail ? ` · 나감 표시 ${releasedN}${releaseFail ? ` · 표시 실패 ${releaseFail}` : ''}` : ''}`,
     }, { onConflict: 'key' });
 
     return new Response(JSON.stringify({ ok: true, date, hour, sent, failed, queued: queue.length }), { headers: { 'Content-Type': 'application/json' } });
