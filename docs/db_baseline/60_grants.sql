@@ -766,6 +766,10 @@ revoke all on function public.submit_answer_feedback(p_log_id uuid, p_rating sma
 grant EXECUTE on function public.submit_answer_feedback(p_log_id uuid, p_rating smallint, p_reason text) to authenticated;
 grant EXECUTE on function public.submit_answer_feedback(p_log_id uuid, p_rating smallint, p_reason text) to service_role;
 
+revoke all on function public.team_alerts_export(p_key text, p_teams smallint[], p_since timestamp with time zone) from public, anon, authenticated, service_role;
+grant EXECUTE on function public.team_alerts_export(p_key text, p_teams smallint[], p_since timestamp with time zone) to anon;
+grant EXECUTE on function public.team_alerts_export(p_key text, p_teams smallint[], p_since timestamp with time zone) to service_role;
+
 revoke all on function public.team_criteria_before() from public, anon, authenticated, service_role;
 grant EXECUTE on function public.team_criteria_before() to service_role;
 

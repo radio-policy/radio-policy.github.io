@@ -2278,10 +2278,10 @@ class TestTextEncodingIntact(unittest.TestCase):
 class TestSecurityBlueprint(unittest.TestCase):
     """DB 설계도(docs/db_baseline) 권한 정적 시험(#29x, 2026-10-10 — 시스템 평가 보안 판정 Q7 ③, 네트워크 0).
     anon(공개 키)은 읽기만: 표·칸 GRANT는 SELECT만(예외 lawmap_proposals INSERT — 비로그인 관계도 요청),
-    시퀀스 GRANT 없음, anon·PUBLIC이 실행하는 SECURITY DEFINER는 비밀값 RPC 3개뿐. 실DB는 security_audit()이
+    시퀀스 GRANT 없음, anon·PUBLIC이 실행하는 SECURITY DEFINER는 비밀값 RPC 4개뿐(team_alerts_export #342-보론6 12-09). 실DB는 security_audit()이
     매일 보고, 이 시험은 설계도를 재생성해 커밋하는 순간 같은 규칙을 본다. 허용 목록을 바꾸려면 두 곳을 함께."""
 
-    ANON_DEFINER_OK = {'people_export', 'team_rules_export', 'team_urgency_export'}
+    ANON_DEFINER_OK = {'people_export', 'team_alerts_export', 'team_rules_export', 'team_urgency_export'}
     ANON_WRITE_OK = {('lawmap_proposals', 'INSERT')}
 
     def _read(self, name):
