@@ -416,6 +416,39 @@ if not any(p.startswith("⛔") for p in problems):
     except Exception as e:
         print("[워치독] 약관 승인 감시 조회 실패(건너뜀):", e)
 
+# ── ③-8 현행본이 없는 감시 법령 (#344, 2026-12-09) ──
+# law_watch는 현행(status=current) 문서만 훑는다. 교체·승격이 잘못돼 한 법령의 현행 조각이 0이 되면 그 법령은 감시에서도
+# 빠져, 아무 경고 없이 검색에서 사라진 채로 남는다(항행안전무선시설 기술기준 11-04부터 35일 · 충전 기술기준 11-06 ·
+# 적합성평가 고시 12-07 — 12-09에 운영자가 "KB에 있나?"를 물어서야 발견). 감시 행(watching)이 가리키는 문서에 현행 조각이
+# 없으면 고칠 때까지 매일 알린다. 현행 문서 목록이 비어 오면(조회 이상) 전부를 고아로 세지 않고 넘어간다.
+if not any(p.startswith("⛔") for p in problems):
+    try:
+        watch = http_get_json(
+            SUPABASE_URL + "/rest/v1/law_watch?select=doc_name&watch_status=eq.watching&order=doc_name&limit=1000",
+            sb_headers)
+        cur, off = set(), 0
+        while True:
+            req = urllib.request.Request(
+                SUPABASE_URL + "/rest/v1/rpc/kb_doc_names?limit=1000&offset=%d" % off,
+                data=json.dumps({"p_status": "current", "p_category": None}).encode("utf-8"),
+                headers=dict(sb_headers, **{"Content-Type": "application/json"}), method="POST")
+            with urllib.request.urlopen(req, timeout=30) as r:
+                page = json.loads(r.read().decode("utf-8")) or []
+            cur.update(x.get("doc_name") for x in page)
+            if len(page) < 1000:
+                break
+            off += 1000
+        orphan = sorted(w["doc_name"] for w in (watch or []) if w.get("doc_name") not in cur) if cur else []
+        if orphan:
+            problems.append("현행본이 없는 감시 법령 %d건 — 검색에서 빠져 있음: %s%s. "
+                            "py -3.12 law_sync.py --doc-name \"<법령명>\" --keep-old 로 복구 (#344)"
+                            % (len(orphan), " / ".join(d[:46] for d in orphan[:3]),
+                               " 외" if len(orphan) > 3 else ""))
+        else:
+            print("[워치독] 현행본 없는 감시 법령 0 (감시 %d · 현행 문서 %d)" % (len(watch or []), len(cur)))
+    except Exception as e:
+        print("[워치독] 현행본 없는 감시 법령 조회 실패(건너뜀):", e)
+
 # ── ④ 결과 → 텔레그램(이상 있을 때만, 정상이면 무음) ──
 if problems:
     msg = "⚠️ [전파정책 헬스 워치독] 이상 감지 (%s KST):\n- %s" % (

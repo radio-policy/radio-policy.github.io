@@ -429,9 +429,32 @@ def fetch_existing(sb, law_name, prev_doc_name=None):
         d = agg.setdefault(row['doc_name'], {
             'doc_category': row.get('doc_category'), 'status': row.get('status'),
             'law_mst': row.get('law_mst'), 'enf': meta.get('enf_date') or '',
-            'law_no': meta.get('law_no') or '', 'count': 0})
+            'law_no': meta.get('law_no') or '', 'count': 0, 'statuses': set()})
         d['count'] += 1
+        d['statuses'].add(row.get('status'))   # 'status'는 첫 조각 값 — 반쯤 바뀐 문서는 여기로 본다(#344)
     return agg
+
+
+class SyncHeld(Exception):
+    """교체를 일부러 보류함 — 사유 문장을 운영자 통지에 그대로 싣는다(main이 받아 SYNC_FAILS로)."""
+
+
+def _is_rollback(reg_enf, reg_mst, new_enf, new_mst, today):
+    """법제처가 '현행'으로 돌려준 판이 등재본보다 옛 판인가 (#344, 2026-12-09).
+
+    등재본이 이미 시행 중(시행일 ≤ 오늘)인데 받은 판의 시행일이 그보다 이르면 되돌림이다. 법제처 목록이 개정
+    공포 당일 등에 잠깐 옛 판을 현행으로 돌려준 날이 실제로 있었다(항행안전무선시설 기술기준 11-04 · 적합성평가
+    고시 12-07) — 그대로 따르면 현행 조문이 옛 판으로 바뀌거나, 재진입 분기에서 현행이 0이 된다.
+    받은 판의 일련번호가 등재본보다 크면(더 나중에 만들어진 기록) 법제처의 시행일 정정일 수 있어 통과시킨다.
+    일련번호를 모르면(PDF 등재본) 정정으로 볼 근거가 없으므로 되돌림으로 본다.
+    """
+    reg_enf, new_enf = str(reg_enf or ''), str(new_enf or '')
+    if not (reg_enf and new_enf) or reg_enf > today or new_enf >= reg_enf:
+        return False
+    a, b = str(new_mst or ''), str(reg_mst or '')
+    if a.isdigit() and b.isdigit() and int(a) > int(b):
+        return False
+    return True
 
 
 def _doc_approved(sb, doc_name):
@@ -468,6 +491,14 @@ def sync_one(sb, watch_row, args):
 
     print(f"\n■ {law_name}")
     print(f"  등재본: {meta['law_no']} ({meta['enf_date']})  →  현행본: {law_no} ({enf})")
+
+    # 되돌림 방지 (#344) — 받은 '현행본'이 등재본보다 옛 판이면 아무것도 바꾸지 않는다(조문 취득 전에 본다).
+    today0 = datetime.now().strftime('%Y%m%d')
+    if not getattr(args, 'allow_older', False) and _is_rollback(
+            meta.get('enf_date'), watch_row.get('registered_mst'), enf, mst, today0):
+        raise SyncHeld(f"법제처가 등재본보다 옛 판을 현행으로 돌려줌 — 교체 보류, 현행 유지 "
+                       f"(등재 {meta['law_no']}·{meta['enf_date']} ← 받은 판 {law_no}·{enf}). "
+                       f"내일도 같으면 법제처에서 확인하고, 옛 판이 맞으면 --doc-name … --allow-older")
 
     # 조문 취득 — 시행일(enf)을 반드시 넘긴다(#207). MST만 주면(target=law) 같은 MST의 가장 늦은
     # 시행일 통합본이 와서, 현행 자리에 미래 조문이 들어간다(전기통신사업법 21652호: 5/19 현행에
@@ -515,16 +546,35 @@ def sync_one(sb, watch_row, args):
     if new_doc in existing:
         # 신본이 이미 있어도 그냥 건너뛰면 안 된다 — 앞선 실행이 '삽입 성공 → 강등 실패'로
         # 죽었을 수 있고, 그때 구본이 current로 영영 남는다(재진입 구멍). 상태만 정리한다.
+        # ⚠ 신본의 상태를 먼저 본다(#344). 종전엔 "신본이 있다 = 신본이 현행이다"로 보고 다른 current만
+        #   내렸다. 구판은 superseded로 보존되므로(KEEP_VERSIONS · --keep-old) '신본'이 구판일 수 있고, 그때
+        #   하나뿐인 현행을 내려 그 법령의 현행이 0이 됐다(항행안전무선시설 11-04 · 적합성평가 고시 12-07 —
+        #   감시는 현행 문서만 훑으므로 그 뒤로 경고도 없었다). 그래서:
+        #     신본이 현행이 아니면 → 신본을 먼저 현행으로 올리고, 그다음에 다른 current를 내린다
+        #     신본 시행일이 미래면 → 올리지도 내리지도 않고 보류(시행 중인 판이 없는데 현행을 비울 수 없다)
+        info = existing[new_doc]
+        new_live = info.get('statuses', {info.get('status')}) == {'current'}
         stale = [d for d, v in existing.items()
-                 if d != new_doc and v.get('status') == 'current']
-        if not stale:
+                 if d != new_doc and 'current' in v.get('statuses', {v.get('status')})]
+        if new_live and not stale:
             print("  → 이미 등재된 버전입니다. 건너뜀")
             return False
-        print(f"  → 신본은 이미 등재됨. 앞선 실행이 남긴 current 구본 {len(stale)}건만 정리")
+        if not new_live and enf > today0:
+            raise SyncHeld(f"법제처 목록에 시행 중인 판이 없음(받은 판 {law_no}·{enf}은 시행 전) — "
+                           f"교체 보류, 현행 유지")
+        if new_live:
+            print(f"  → 신본은 이미 등재됨. 앞선 실행이 남긴 current 구본 {len(stale)}건만 정리")
+        else:
+            print(f"  → 신본이 {'·'.join(sorted(s or '?' for s in info.get('statuses', {info.get('status')})))} "
+                  f"상태로 남아 있음 — 현행으로 되올리고 다른 current {len(stale)}건 정리")
         if args.dry_run:
             print("  [dry-run] DB 변경 없음")
             return True
-        today0 = datetime.now().strftime('%Y%m%d')
+        if not new_live:
+            # 올리기 먼저, 내리기 나중 — 중간에 죽어도 현행 0벌이 아니라 2벌로 멈춘다(promote_due와 같은 순서).
+            # 구판에서 되올린 조각은 임베딩이 비어 있다(#219) — 실행 끝·매일 백필(#299)이 채운다.
+            _update_doc_chunks(sb, new_doc, {'status': 'current'})
+            print(f"  ✓ current(되올림): {new_doc[:64]}")
         for old_doc in stale:
             st = 'pending' if (existing[old_doc].get('enf') or '') > today0 else 'superseded'
             _update_doc_chunks(sb, old_doc, {'status': st})
@@ -539,7 +589,8 @@ def sync_one(sb, watch_row, args):
             'new_no': law_no, 'new_enf': enf,
             'old_count': (existing.get(doc_name) or {}).get('count'),
             'new_count': existing[new_doc]['count'], 'deleted': [],
-            'note': f'재진입 정리(current 구본 {len(stale)}건 강등)'})
+            'note': (f'재진입 정리(current 구본 {len(stale)}건 강등)' if new_live else
+                     f'재진입 정리(등재돼 있던 판을 현행으로 되올림 · 다른 current {len(stale)}건 강등)')})
         return True
 
     if args.dry_run:
@@ -770,6 +821,20 @@ def promote_due(sb, dry_run=False):
         doc, law_name = r.get('doc_name'), r['law_name']
         if not doc:
             print(f"  ! {law_name}: doc_name 없음(미적재) — 건너뜀")
+            continue
+        # 올릴 조각이 실제로 있는지 먼저 본다 (#344). 없는 문서명을 '승격'하면 올라가는 조각은 0개인데
+        # 아래 ②가 직전 현행을 내리고 감시 행까지 지워, 그 법령이 통째로 검색에서 빠진다 — 충전·데이터 전송
+        # 기술기준이 11-06에 그렇게 됐다(law_pending.doc_name 끝에 '.pdf'가 붙은 행, 실제 조각은 '.pdf' 없는 이름).
+        have = ((sb.table('document_chunks').select('id', count='exact')
+                 .eq('doc_name', doc).limit(1).execute()).count) or 0
+        if not have:
+            print(f"  ! {law_name}: 승격할 조각이 없음({doc[:60]}) — 건너뜀, 직전 현행 유지")
+            if not dry_run:
+                now = datetime.now(timezone.utc).isoformat()
+                sb.table('law_pending').update({
+                    'sync_state': 'obsolete', 'updated_at': now,
+                    'note': f'승격 대상 조각 없음({today}) — 건너뜀, 직전 현행 유지',
+                }).eq('id', r['id']).execute()
             continue
         print(f"  ▶ {law_name}: {r.get('law_no')} ({r['enf_date']} 시행) → current")
         if dry_run:
@@ -1047,6 +1112,8 @@ def main():
     ap.add_argument('--all-outdated', action='store_true', help='outdated 전체 처리')
     ap.add_argument('--list', action='store_true', help='대상 목록만 출력')
     ap.add_argument('--keep-old', action='store_true', help='구버전 삭제 없이 superseded로만')
+    ap.add_argument('--allow-older', action='store_true',
+                    help='법제처가 돌려준 판이 등재본보다 옛 판이어도 교체(되돌림 방지 #344을 사람이 확인하고 풀 때만)')
     ap.add_argument('--dry-run', action='store_true')
     ap.add_argument('--no-backfill', action='store_true', help='임베딩 백필 생략')
     ap.add_argument('--pending', action='store_true',
@@ -1204,6 +1271,9 @@ def main():
                 done += 1
             else:
                 SYNC_FAILS.append((r.get('law_name'), '미완료 — 실행 출력 참조(법제처 미매칭·조문 없음 등)'))
+        except SyncHeld as e:                # 일부러 보류(#344) — 사유를 자르지 않고 통지에 싣는다
+            print(f"  ! 보류({r.get('law_name')}): {e}")
+            SYNC_FAILS.append((r.get('law_name'), str(e)))
         except Exception as e:
             print(f"  ! 실패({r.get('law_name')}): {str(e)[:140]}")
             SYNC_FAILS.append((r.get('law_name'), str(e)[:120]))
