@@ -619,14 +619,14 @@ class TestOriginGuards(unittest.TestCase):
 NEWS_CONSUMERS = {
     'briefing_audit.py': 1,                 # ⓑ
     'briefing_offline.py': 1,               # ⓑ
-    'crawler.py': 29,                       # ⓐ 공통 경로·비교군 / ⓒ 판정·팀 전용 저장·늦은 후보·요약 재사용(url·id 지정)·채점화면 표본 저장·팀 전용 풀·가로챔 url·제목(origin=team 지정, §12 F1) — tests TestOriginGuards
+    'crawler.py': 40,                       # ⓐ 공통 경로·비교군 / ⓒ 판정·팀 전용 저장·늦은 후보·요약 재사용(url·id 지정)·채점화면 표본 저장·팀 전용 풀·가로챔 url·제목(origin=team 지정, §12 F1) — tests TestOriginGuards. 2026-12-10 재보도 내림·새 소식 판정 12자리는 전부 ⓐ(origin is null 조건 또는 그 조회가 고른 id·공통 경로 url: save_repeat_lowering 4 · _repeat_pool 3 · _meet_reps 1 · save_repeat_records 2 · 공통 억제의 스위치 켬 조회 1 · 복원 조회 켬 갈래 1 — restore_raised_checks가 origin null을 붙인다)
     'foreign_press.py': 1,                  # 해외 기사 쓰기(ignore_duplicates, 다른 url)
     'gov_notice_crawler.py': 1,             # 정부 공고 쓰기(〃)
     'health_watchdog.py': 2,                # ⓐ
     'issue_suggest.py': 2,                  # ⓑ 후보 조회 / 잠금은 그 후보 id만
     'kmcc_meeting.py': 3,                   # 출처(방미통위) 지정 — 팀 전용 행 없음
     'law_diff_gen.py': 1,                   # 출처(입법행정예고) 지정
-    'morning_briefing.py': 7,               # ⓑ 5 · ⓐ 해외 구역 · 요약 갱신(앞 조회가 고른 id)
+    'morning_briefing.py': 8,               # ⓑ 6(2026-12-10 재보도로 내린 이월 후보 조회 1 추가) · ⓐ 해외 구역 · 요약 갱신(앞 조회가 고른 id)
     'news_known.py': 1,                     # ⓒ 중복 대조(제목 일치 — 팀 전용 경로 전용)
     'refetch_content.py': 9,                # ⓒ 본문 재수집·60일 정리(팀 전용 행도 대상)
     'regenerate_briefings.py': 1,           # ⓑ
@@ -643,6 +643,7 @@ NEWS_CONSUMERS = {
     'tools_urgency_audit.py': 1,            # ⓐ
     'tools_urgency_probe.py': 7,            # 측정 도구(ⓐ 또는 고정 세트 id 지정)
     'tools_urgency_rules_backfill.py': 3,   # ⓐ
+    'tools_urgency_replay.py': 1,           # 재연 도구(2026-12-10) — --extract가 origin null만 읽음·쓰기 0(재연은 메모리 DB)
 }
 _NEWS_PAT = re.compile(r"""table\(\s*['"]news_feed['"]\s*\)|from\(\s*['"]news_feed['"]\s*\)|/rest/v1/news_feed""")
 _SKIP_DIRS = {'.git', 'tests', 'archive', 'local_docs', 'docs', 'node_modules', 'regulatory-kb'}
@@ -674,7 +675,7 @@ class TestNewsConsumers(unittest.TestCase):
                 self.assertLessEqual(n, NEWS_CONSUMERS[f], '자리가 늘었다 — 새 자리의 origin 처리를 정하고 수를 고친다')
 
     def test_filters_present(self):
-        need = {'morning_briefing.py': 5, 'briefing_offline.py': 1, 'regenerate_briefings.py': 1, 'briefing_audit.py': 1,
+        need = {'morning_briefing.py': 6, 'briefing_offline.py': 1, 'regenerate_briefings.py': 1, 'briefing_audit.py': 1,
                 'issue_suggest.py': 1}
         for f, n in need.items():
             with open(os.path.join(_ROOT, f), encoding='utf-8') as fh:

@@ -224,6 +224,27 @@ def alert_team_level_mode(common_level, team_row, rules_by_id, mode):
     return alert_team_level(common_level, team_row, rules_by_id)
 
 
+# ── 재보도 내림의 「내리기 전 등급」(2026-12-10, 설계 local_docs/긴급도_임팩트기준_261210/초안_임팩트기준_261210.md §3-1·§3-6
+#    — Fable 재검토) ────────────────────────────────────────────────────────────────────────────────
+# 규칙 R1: 이미 알린 사건의 재보도는 news_feed.urgency·importance를 '보통'으로 **저장**하고 urgency_lowered_by = 'repeat'로
+# 표시한다(끄개 app_config.urgency_repeat.lower — 꺼져 있으면 그런 행이 없다). 알림·묶음·발송 직전 재확인처럼 「이 기사가
+# 원래 어떤 등급으로 판정됐나」를 물어야 하는 자리는 저장값 대신 이 함수의 값을 쓴다 — 그래야 R1을 켜도 알림 목록이 같다.
+#   · 재보도로 내린 행(저장 '보통' ∧ lowered_by 'repeat') → '긴급'(R1은 긴급만 내린다)
+#   · 사람이 그 뒤 공통 등급을 고친 행(human_edited — 공통 importance_feedback 행이 있다) → 저장값(사람 값이 먼저)
+#   · 그 밖(check·propagate·operator-event·없음, 저장값이 보통이 아닌 행) → 저장값 그대로
+# 호출 쪽이 human_edited를 구한다(재보도 표시 행이 없으면 조회할 것도 없다 → 끄면 지금과 같은 동작).
+# JS판 preLowerLevel과 같은 규칙, 케이스 tests/fixtures/urgency_prelower_cases.json. 기존 함수 계약은 그대로(함수 추가만).
+
+LOWERED_REPEAT = 'repeat'
+
+
+def pre_lower_level(level, lowered_by, human_edited=False):
+    """저장 등급 → 재보도 내림 전 등급. 재보도로 내린 '보통'만 '긴급'으로 되읽고, 나머지는 받은 값 그대로."""
+    if level == '보통' and lowered_by == LOWERED_REPEAT and not human_edited:
+        return '긴급'
+    return level
+
+
 # 네이버 뉴스 기사 주소: n.news.naver.com/mnews/article/<oid>/<aid>, m.entertain.naver.com/article/<oid>/<aid>
 # (2026-12-07 최근 30일 수집분 실측 — 네이버 주소 6,388건이 이 두 꼴뿐), 옛 꼴 …naver.com/…?oid=<oid>&aid=…
 _NAVER_ARTICLE_RE = re.compile(r'^https?://(?:[a-z0-9-]+\.)*naver\.com/(?:mnews/)?article/(\d{3})/\d+', re.I)

@@ -597,10 +597,19 @@ def _is_digest(title):
     return bool(_DIGEST_RE.search(title or ''))
 
 
+def _is_urgent(r) -> bool:
+    """그 기사가 긴급 판정 기사인가 — **내리기 전 등급** 기준(2026-12-10 재보도 내림 R1). 이미 알린 사건의 재보도는 크롤러가
+    '보통'으로 저장하지만(urgency_lowered_by 'repeat'), 이슈 발제의 「긴급 보도 수」는 사건의 무게라 재보도도 센다(R1을 켜도
+    제안 기준이 그대로다). 도우미는 크롤러·발송 함수와 같은 urgency_rules.pre_lower_level. 사람 수정 조회는 하지 않는다 —
+    저장 보통인 기사를 사람이 다시 보통으로 고칠 수는 없어(값이 같으면 저장되지 않는다) 수에 영향이 거의 없다."""
+    import urgency_rules
+    return urgency_rules.pre_lower_level(r.get('urgency'), r.get('urgency_lowered_by')) == '긴급'
+
+
 def _suggest_from_news(sb, issues, dry):
     since = _iso(_now() - timedelta(days=7))
     rows = sb.table('news_feed') \
-        .select('id,title,published_at,urgency') \
+        .select('id,title,published_at,urgency,urgency_lowered_by') \
         .gte('published_at', since).in_('urgency', ['긴급', '보통']) \
         .or_('origin.is.null,origin.neq.team') \
         .order('published_at', desc=True).limit(1000).execute().data or []
@@ -740,7 +749,7 @@ def _suggest_from_news(sb, issues, dry):
         if sim_p >= SIM_PROPOSED_DUP or sim_r >= SIM_PROPOSED_DUP:
             continue
         days = {(r.get('published_at') or '')[:10] for r in group if r.get('published_at')}
-        urgent = sum(1 for r in group if r.get('urgency') == '긴급')
+        urgent = sum(1 for r in group if _is_urgent(r))
         # 홍보·행사성 차단 — 제도 신호가 없으면 아무리 많이 보도돼도 이슈가 아니다(#161-보론3).
         # 연결 경로(⓪·①·과반겹침)는 이미 위에서 끝났으므로 여기서 막아도 기존 이슈의 후속은 안 잃는다.
         if _NON_ISSUE.search(titles_all) and not _POLICY_SIGNAL.search(titles_all):
@@ -793,7 +802,7 @@ def _suggest_from_news(sb, issues, dry):
             continue
         group = groups[ci]
         days = {(r.get('published_at') or '')[:10] for r in group if r.get('published_at')}
-        urgent = sum(1 for r in group if r.get('urgency') == '긴급')
+        urgent = sum(1 for r in group if _is_urgent(r))
         prof = _haiku_profile(group[0]['title'], [m['title'] for m in group[1:]])
         if not prof:
             continue

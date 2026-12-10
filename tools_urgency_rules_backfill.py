@@ -44,7 +44,9 @@ def load_rules(sb, use_fallback):
 
 
 def fetch_news(sb, since_iso, until_iso, with_rule=True):
-    cols = 'id,title,summary,screen_text,urgency,importance,created_at' + (',urgency_rule' if with_rule else '')
+    # urgency_lowered_by — 기계가 내린 기사(2차 확인 'check'·내림 전파 'propagate'·재보도 'repeat')는 등급 소급에서 뺀다
+    cols = 'id,title,summary,screen_text,urgency,importance,created_at,urgency_lowered_by' \
+        + (',urgency_rule' if with_rule else '')
     out, start = [], 0
     while True:
         # origin is null — 이슈맵 보강 옛 기사는 소급 대상이 아니다(9/25 --apply가 35행을 참고→보통으로 올림, #236)
@@ -113,6 +115,10 @@ def main():
             created_kst = datetime.fromisoformat(n['created_at']).astimezone(KST).date()
             if n['id'] in fb:
                 skipped['사람 수정'] += 1
+            elif n.get('urgency_lowered_by'):
+                # 기계가 내린 기사를 규칙 등급으로 다시 올리지 않는다(2026-12-10 설계 §3-1.5) — 올리면 크롤러의 복원 길이
+                # 「관리자가 다시 올렸다」로 읽어 구독자 알림이 나간다. urgency_rule 기록(등급 불변)은 그대로 남긴다.
+                skipped['기계 내림(' + str(n['urgency_lowered_by']) + ')'] += 1
             elif created_kst == today_kst:
                 skipped['오늘 수집'] += 1
             elif ur._RANK[level] < ur._RANK.get(cur, 0):

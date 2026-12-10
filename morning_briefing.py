@@ -75,12 +75,43 @@ def load_briefing_excluded() -> set:
     return set()
 
 
+def _prelower_rows(rows: list) -> list:
+    """재보도로 내린 기사(R1, 2026-12-10 — 저장 보통 ∧ urgency_lowered_by 'repeat')를 **내리기 전 등급**으로 읽는다.
+
+    긴급의 뜻이 「회사 임팩트 + 새 소식」이 되면서, 이미 알린 사건의 재보도는 크롤러가 '보통'으로 저장한다. 브리핑은 사건 단위라
+    (묶음의 최신 기사가 재보도면 사건이 통째로 보통 줄로 내려가고 영향 분석·이월에서 빠진다) 저장값이 아니라 내리기 전 등급으로
+    층·아이콘·영향 분석·이월을 정한다. 도우미는 크롤러·발송 함수와 같은 urgency_rules.pre_lower_level
+    (케이스 tests/fixtures/urgency_prelower_cases.json). 사람이 그 뒤 공통 등급을 고친 기사는 저장값 그대로다.
+    재보도 표시 행이 없으면 아무것도 하지 않는다(조회 0번). 사람 수정 조회가 실패하면 내리기 전 등급으로 읽는다(사건이 빠지지 않는 쪽)."""
+    import urgency_rules
+    rep = [r for r in rows or [] if r.get('urgency') == '보통'
+           and r.get('urgency_lowered_by') == urgency_rules.LOWERED_REPEAT]
+    if not rep:
+        return rows
+    human = set()
+    try:
+        ids = [r['id'] for r in rep if r.get('id')]
+        for i in range(0, len(ids), 50):
+            data = sb.table('importance_feedback').select('news_id').is_('team_id', 'null') \
+                .in_('news_id', ids[i:i + 50]).execute().data or []
+            human.update(d.get('news_id') for d in data)
+    except Exception as e:
+        print(f'[재보도 내림] 사람 수정 기록 조회 실패 — 내리기 전 등급으로 읽음(무시): {str(e)[:80]}')
+        human = set()
+    for r in rep:
+        pre = urgency_rules.pre_lower_level(r.get('urgency'), r.get('urgency_lowered_by'), r.get('id') in human)
+        if pre != r.get('urgency'):
+            r['_repeat_lowered'] = True
+            r['urgency'] = pre
+    return rows
+
+
 def fetch_items_with_content() -> list:
     """최근 24h 기사 중 content 있는 것만 반환 (id 포함)"""
     cutoff = (datetime.now(KST) - timedelta(hours=24)).isoformat()
     try:
         resp = sb.table('news_feed') \
-            .select('id,title,source,url,published_at,content,urgency') \
+            .select('id,title,source,url,published_at,content,urgency,urgency_lowered_by') \
             .gte('published_at', cutoff) \
             .or_('origin.is.null,origin.neq.team') \
             .not_.is_('content', 'null') \
@@ -92,6 +123,7 @@ def fetch_items_with_content() -> list:
         # 넉넉히 받아 클러스터링으로 줄이는 방식으로 변경. 2026-09-13: 24h 수집이 300건대로
         # 늘어 limit 300이면 창의 앞쪽(어제 아침)이 잘려 나가므로 500으로 올림(#161).
         items = [it for it in (resp.data or []) if it.get('content') and len(it['content'].strip()) > 50]
+        items = _prelower_rows(items)
         excluded = load_briefing_excluded()
         if excluded:
             before = len(items)
@@ -113,13 +145,13 @@ def fetch_items_fallback() -> tuple:
     # 1순위: summary(요약)가 있는 기사
     try:
         resp = sb.table('news_feed') \
-            .select('id,title,source,url,published_at,summary,urgency') \
+            .select('id,title,source,url,published_at,summary,urgency,urgency_lowered_by') \
             .gte('published_at', cutoff) \
             .or_('origin.is.null,origin.neq.team') \
             .not_.is_('summary', 'null') \
             .order('published_at', desc=True).limit(300).execute()
         items = []
-        for it in (resp.data or []):
+        for it in _prelower_rows(resp.data or []):
             s = (it.get('summary') or '').strip()
             if len(s) > 20:
                 it['content'] = s
@@ -132,12 +164,12 @@ def fetch_items_fallback() -> tuple:
     # 2순위: 제목만이라도
     try:
         resp = sb.table('news_feed') \
-            .select('id,title,source,url,published_at,urgency') \
+            .select('id,title,source,url,published_at,urgency,urgency_lowered_by') \
             .gte('published_at', cutoff) \
             .or_('origin.is.null,origin.neq.team') \
             .order('published_at', desc=True).limit(300).execute()
         items = []
-        for it in (resp.data or []):
+        for it in _prelower_rows(resp.data or []):
             t = (it.get('title') or '').strip()
             if len(t) > 5:
                 it['content'] = t
@@ -189,7 +221,23 @@ def fetch_carryover_items(max_items: int = 40) -> list:
             .eq('urgency', '긴급') \
             .or_('origin.is.null,origin.neq.team') \
             .order('published_at', desc=True).limit(300).execute()
-        rows = [r for r in (resp.data or []) if (r.get('content') or '').strip() and len(r['content'].strip()) > 50]
+        got = list(resp.data or [])
+        # 재보도로 내린 기사(R1, 2026-12-10 — 저장 보통)도 내리기 전 등급이 긴급이면 이월 후보다. 그런 행이 없으면 빈 결과
+        # (위 조회와 결과가 같다). 이 조회가 실패하면 위 결과만으로 간다.
+        try:
+            import urgency_rules
+            more = sb.table('news_feed') \
+                .select('id,title,source,url,published_at,content,urgency,urgency_lowered_by') \
+                .gte('published_at', lo).lt('published_at', hi) \
+                .eq('urgency', '보통').eq('urgency_lowered_by', urgency_rules.LOWERED_REPEAT) \
+                .or_('origin.is.null,origin.neq.team') \
+                .order('published_at', desc=True).limit(300).execute()
+            more = [r for r in _prelower_rows(list(more.data or [])) if r.get('urgency') == '긴급']
+            if more:
+                got = sorted(got + more, key=lambda r: str(r.get('published_at') or ''), reverse=True)
+        except Exception as e:
+            print(f'[이월] 재보도 내림 기사 조회 실패(무시): {str(e)[:80]}')
+        rows = [r for r in got if (r.get('content') or '').strip() and len(r['content'].strip()) > 50]
         if not rows:
             return []
         ids, tokens = _briefed_recently()
@@ -238,6 +286,12 @@ def cluster_briefing_items(items: list, for_date: datetime = None) -> list:
                 if better is not None:
                     rep = better
                     swapped += 1
+            # 묶음 등급(2026-12-10 설계 §3-1.6) — 재보도로 내린 기사가 든 묶음은 구성원의 **내리기 전 최고 등급**으로 층·아이콘·
+            # 영향 분석을 정한다(대표가 보통이어도 그 사건에 긴급 판정 기사가 있었다). 그런 기사가 없는 묶음은 종전대로 대표의 등급.
+            if any(m.get('_repeat_lowered') for m in [rep] + list(members)):
+                _rk = {'긴급': 0, '보통': 1, '참고': 2}
+                rep['urgency'] = min([rep] + list(members),
+                                     key=lambda m: _rk.get(m.get('urgency') or '참고', 2)).get('urgency') or rep.get('urgency')
             rep['_related'] = len(members)
             reps.append(rep)
         if swapped:

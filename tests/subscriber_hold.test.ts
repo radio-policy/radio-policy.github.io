@@ -12,7 +12,8 @@
 import { deepStrictEqual, ok } from 'node:assert/strict';
 import type { QueueRow } from '../supabase/functions/_shared/subscriber_queue.ts';
 import {
-  type HoldLookup, type HoldTeamRow, holdDropKeys, holdKey, holdRecheckRows, holdTeamsNeeded, releasedRowIds,
+  type HoldLookup, type HoldNews, type HoldTeamRow, HOLD_LOWERED_REPEAT, holdCommonLevel, holdDropKeys, holdKey,
+  holdRecheckRows, holdRepeatIds, holdTeamsNeeded, releasedRowIds,
 } from '../supabase/functions/_shared/subscriber_hold.ts';
 import { planSubscriber, type PickSub } from '../supabase/functions/_shared/subscriber_queue.ts';
 
@@ -118,6 +119,44 @@ Deno.test('재연 — 유령 공공와이파이 3건 × 팀2·사업협력실: �
   // 운영자가 그 사이 팀 규칙을 끄면 다시 빠진다(공통값 보통·참고)
   const off = { ...REPLAY.rules, rule_260927: { ...REPLAY.rules.rule_260927, enabled: false } };
   deepStrictEqual(holdDropKeys(rows, { ...lk, rulesById: off }).size, 6);
+});
+
+// ── 재보도 내림 R1(2026-12-10) — 재확인의 공통값은 「내리기 전 등급」(설계 초안_임팩트기준_261210 §3-1.3·§3-6) ──────────
+Deno.test('재보도로 내린 기사 — 저장 보통이어도 단위 대표 행은 빼지 않는다(사람이 고쳤으면 저장값대로 뺀다)', () => {
+  const rows = [
+    qrow({ topic: 'news', audience: 't:2', level: '긴급', news_url: 'https://r/1' }),   // 재보도 내림, 사람 수정 없음
+    qrow({ topic: 'news', audience: 'd:사업협력실', level: '긴급', news_url: 'https://r/1' }),
+    qrow({ topic: 'news', audience: 't:2', level: '긴급', news_url: 'https://r/2' }),   // 재보도 내림 뒤 운영자가 다시 고침(보통)
+    qrow({ topic: 'news', audience: 't:2', level: '긴급', news_url: 'https://r/3' }),   // 2차 확인이 내린 보통(재보도 아님)
+    qrow({ topic: 'urgent', news_url: 'https://r/1' }),                                 // 공통 행도 같은 식
+    qrow({ topic: 'urgent', news_url: 'https://r/2' }),
+  ];
+  const news = new Map<string, HoldNews>([
+    ['https://r/1', { id: 'n1', urgency: '보통', lowered_by: HOLD_LOWERED_REPEAT }],
+    ['https://r/2', { id: 'n2', urgency: '보통', lowered_by: HOLD_LOWERED_REPEAT, human_edited: true }],
+    ['https://r/3', { id: 'n3', urgency: '보통', lowered_by: 'check' }],
+  ]);
+  const lk: HoldLookup = { news, teamRows: new Map(), rulesById: {}, divTeams: { '사업협력실': [1, 2, 3] } };
+  deepStrictEqual([...holdDropKeys(rows, lk)].map(keyStr).sort(), ['t:2|https://r/2', 't:2|https://r/3', '|https://r/2'].sort());
+  deepStrictEqual(holdCommonLevel(news.get('https://r/1')!), '긴급');
+  deepStrictEqual(holdCommonLevel(news.get('https://r/2')!), '보통');
+  deepStrictEqual(holdCommonLevel({ id: 'x', urgency: '참고', lowered_by: HOLD_LOWERED_REPEAT }), '참고');   // 보통만 되돌려 읽는다
+  deepStrictEqual(holdCommonLevel({ id: 'x', urgency: '긴급' }), '긴급');
+  // 재보도 표시가 없으면 종전 식과 같다(칸 자체가 없는 옛 꼴 포함)
+  const plain: HoldLookup = { ...lk, news: new Map([['https://r/1', { id: 'n1', urgency: '보통' }]]) };
+  deepStrictEqual([...holdDropKeys(rows.slice(0, 1), plain)].map(keyStr), ['t:2|https://r/1']);
+});
+
+Deno.test('holdRepeatIds — 저장 보통 ∧ 재보도 표시인 기사 id만(없으면 빈 목록 = 추가 조회 0번)', () => {
+  deepStrictEqual(holdRepeatIds(null), []);
+  deepStrictEqual(holdRepeatIds(new Map([['u', { id: 'a', urgency: '긴급' }]])), []);
+  deepStrictEqual(holdRepeatIds(new Map<string, HoldNews>([
+    ['u1', { id: 'b', urgency: '보통', lowered_by: HOLD_LOWERED_REPEAT }],
+    ['u2', { id: 'a', urgency: '보통', lowered_by: HOLD_LOWERED_REPEAT }],
+    ['u3', { id: 'c', urgency: '긴급', lowered_by: HOLD_LOWERED_REPEAT }],     // 사람이 다시 올린 기사 — 확인 불필요
+    ['u4', { id: 'd', urgency: '보통', lowered_by: 'propagate' }],
+  ])), ['a', 'b']);
+  deepStrictEqual(HOLD_LOWERED_REPEAT, 'repeat');
 });
 
 // ── 「나감」 표시(#342-보론6, 설계 local_docs/마케팅전략팀_채점화면_설계_261207.md §15-5·§15-7) ─────────────────

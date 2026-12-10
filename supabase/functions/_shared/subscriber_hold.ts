@@ -11,6 +11,10 @@
 //  tests/fixtures/urgency_team_cases.json) — 로 그 단위의 지금 알림 등급을 계산해 긴급이 아닐 때만 뺀다.
 //  공통 행(topic 'urgent')은 종전 식 그대로(공통값 ≠ 긴급이면 뺌). 조회 실패 = 빼지 않음(fail-open — 보내는 쪽).
 //
+//  2026-12-10(재보도 내림 R1 — 설계 local_docs/긴급도_임팩트기준_261210): 공통값은 저장값이 아니라 **내리기 전 등급**
+//  (holdCommonLevel = urgency_rules.js preLowerLevel)으로 읽는다. 재보도 표시(urgency_lowered_by 'repeat') 행이 없으면
+//  종전과 한 글자도 다르지 않다(추가 조회 0번).
+//
 //  subscriber_queue.ts에 두지 않은 이유: 그 파일은 admin-daily-report도 import한다 — 매처를 끌어들이면 그 함수까지
 //  재배포 대상이 된다. 이 파일은 send-subscriber-briefing만 쓴다. 시험: tests/subscriber_hold.test.ts(DB·네트워크 0).
 // ============================================================================
@@ -26,9 +30,40 @@ export interface HoldTeamRow {
   news_id: string; team_id: number; urgency: string; source: string; rule_id: string | null;
 }
 
+/** news_feed 한 행 — 지금 공통값 + (있으면) 기계 내림 표시·사람 수정 여부. 뒤 두 칸은 재보도 내림(R1, 2026-12-10)용 */
+export interface HoldNews {
+  id: string; urgency: string;
+  /** news_feed.urgency_lowered_by — 'repeat' = 이미 알린 사건의 재보도라 기계가 보통으로 저장한 기사 */
+  lowered_by?: string | null;
+  /** 공통 importance_feedback 행(사람 수정)이 있나. 모르면(조회 실패) false — 내리기 전 등급으로 본다(보내는 쪽) */
+  human_edited?: boolean;
+}
+
+/** 기계가 재보도로 내린 기사의 표시 값(= urgency_rules.js LOWERED_REPEAT ≡ Python LOWERED_REPEAT) */
+export const HOLD_LOWERED_REPEAT: string = UrgencyRules.LOWERED_REPEAT;
+
+/**
+ * 재확인에 쓰는 공통값 = **내리기 전 등급**(urgency_rules.js preLowerLevel ≡ Python pre_lower_level, 케이스
+ * tests/fixtures/urgency_prelower_cases.json). 재보도로 내린 기사(저장 보통 ∧ lowered_by 'repeat' ∧ 사람 수정 없음)는 긴급으로
+ * 읽는다 — 공통 억제에서는 재보도였어도 자기 계산을 한 팀·실 단위에서는 대표로 큐에 들어갔을 수 있고, 그 행을 저장값(보통)으로
+ * 보면 보류 동안 조용히 빠진다(설계 초안_임팩트기준_261210 §3-6). 사람이 그 뒤 등급을 고쳤으면 저장값 그대로(= 운영자 내림은 종전처럼 뺀다).
+ */
+export function holdCommonLevel(g: HoldNews): string {
+  return UrgencyRules.preLowerLevel(g.urgency, g.lowered_by ?? null, !!g.human_edited);
+}
+
+/** 사람 수정 여부를 확인해야 하는 기사 id — 저장값이 보통이고 재보도 표시가 있는 행만(없으면 [] = 조회 0번) */
+export function holdRepeatIds(news: Map<string, HoldNews> | null): string[] {
+  const out = new Set<string>();
+  for (const g of news?.values() ?? []) {
+    if (g.urgency === '보통' && g.lowered_by === HOLD_LOWERED_REPEAT && g.id) out.add(g.id);
+  }
+  return [...out].sort();
+}
+
 export interface HoldLookup {
   /** url → 지금 공통값·기사 id. **null = 조회 실패 → 아무것도 빼지 않는다**. 없는 url = 지워진 기사 → 뺀다(종전과 같다) */
-  news: Map<string, { id: string; urgency: string }> | null;
+  news: Map<string, HoldNews> | null;
   /** 기사 id → {팀 id: 행}. null = 조회 실패 → 단위 행은 빼지 않는다 */
   teamRows: Map<string, Record<number, HoldTeamRow>> | null;
   /** 팀 규칙 {id: 행}(꺼진 것 포함 — alertTeamLevel이 enabled·team_id를 본다). null = 조회 실패 → 단위 행은 빼지 않는다 */
@@ -68,7 +103,8 @@ export function holdDropKeys(rows: QueueRow[], lk: HoldLookup): Set<string> {
     const key = holdKey(r);
     const g = lk.news.get((r.news_url || '').trim());
     if (!g) { drop.add(key); continue; }                       // 지워진 기사 — 공통·단위 모두 뺀다(종전과 같다)
-    if (r.topic === 'urgent') { if (g.urgency !== '긴급') drop.add(key); continue; }
+    const common = holdCommonLevel(g);                          // 내리기 전 등급(R1) — 재보도 표시가 없으면 저장값 그대로
+    if (r.topic === 'urgent') { if (common !== '긴급') drop.add(key); continue; }
     const aud = r.audience || '';
     const mt = /^t:(\d+)$/.exec(aud);
     let level: string;
@@ -77,13 +113,13 @@ export function holdDropKeys(rows: QueueRow[], lk: HoldLookup): Set<string> {
       const byTeam = lk.teamRows.get(g.id) || {};
       if (mt) {
         const tid = Number(mt[1]);
-        level = UrgencyRules.alertTeamLevel(g.urgency, byTeam[tid] ?? null, lk.rulesById);
+        level = UrgencyRules.alertTeamLevel(common, byTeam[tid] ?? null, lk.rulesById);
       } else {
         if (!lk.divTeams) continue;                              // 실의 팀 목록을 모른다 — 빼지 않음
-        level = UrgencyRules.alertDivisionLevel(g.urgency, byTeam, lk.rulesById, lk.divTeams[aud.slice(2)] || []).level;
+        level = UrgencyRules.alertDivisionLevel(common, byTeam, lk.rulesById, lk.divTeams[aud.slice(2)] || []).level;
       }
     } else {
-      level = g.urgency;                                         // 모르는 단위 꼴(없어야 한다) — 종전처럼 공통값
+      level = common;                                            // 모르는 단위 꼴(없어야 한다) — 종전처럼 공통값
     }
     if (level !== '긴급') drop.add(key);
   }

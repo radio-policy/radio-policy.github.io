@@ -786,21 +786,112 @@ class Builder:
         crit = V2_CTX['criteria']
         now = self.snap.get('art_created', {}).get(cid)
         rows = v2_rows_asof(self.snap.get('feedback_v2') or [], now, V2_CTX['asof'])
-        block2 = crawler.urgency_v2_block2(art['title'], art.get('screen_text') or '', rows, now=now, exclude_news_id=cid)
+        # --schema(2026-12-10): 스키마 이름(impact 5칸 · impact4 4칸 · v2 11-09 옛 낱말) — 비면 운영 스키마(crawler.URGENCY_V2_SCHEMA_NAME).
+        # --v2-block2 off: 블록 ② 없이(설계 §4 ㉢ — 10~11월 세트의 예시는 전부 옛 뜻이라 「없는 팔」이 기준, 블록 ②는 절제로 잰다)
+        sname = V2_CTX.get('schema') or crawler.URGENCY_V2_SCHEMA_NAME
+        block2 = '' if V2_CTX.get('block2') == 'off' else \
+            v2_block2_variant(art['title'], art.get('screen_text') or '', rows, now, cid, sname)
         arm = v2_arm()
         um = user_msg(art)
-        req = crawler.urgency_v2_request(um, crit, block2, arm)
+        req = crawler.urgency_v2_request(um, crit, block2, arm, schema=sname)
         key = hashlib.sha1('\x00'.join(['V2', json.dumps(arm, ensure_ascii=False, sort_keys=True),
-                                        json.dumps(crawler.URGENCY_V2_SCHEMA, ensure_ascii=False, sort_keys=True),
+                                        json.dumps(crawler.URGENCY_V2_SCHEMAS[sname], ensure_ascii=False, sort_keys=True),
                                         V2_CTX['crit_sha'], block2, um]).encode('utf-8')).hexdigest()
         prefix = hashlib.sha1(('V2\x00' + arm['model'] + '\x00' + crit).encode('utf-8')).hexdigest()[:12]
         return {'var': var, 'id': cid, 'sys': crit, 'sim': block2, 'tool': None, 'user': um, 'max_tokens': arm['max_tokens'],
                 'key': key, 'prefix': prefix, 'out': '', 'v2': True, 'req': req, 'arm': arm,
-                'crit': V2_CTX['crit_sha'][:12], 'asof': V2_CTX['asof']}
+                'crit': V2_CTX['crit_sha'][:12], 'asof': V2_CTX['asof'], 'schema': sname,
+                'block2': V2_CTX.get('block2') or 'on'}
 
 
 # ── V2 공용(2026-11-09) ─────────────────────────────────────────────────────────────────────────
-V2_CTX = {'criteria': '', 'crit_sha': '', 'asof': ''}     # main이 --criteria-file·--fb-asof로 채운다
+V2_CTX = {'criteria': '', 'crit_sha': '', 'asof': '', 'search': 'words',   # main이 --criteria-file·--fb-asof·--v2-search로 채운다
+          'schema': '', 'block2': 'on'}                                    # --schema(비면 운영 스키마)·--v2-block2(2026-12-10)
+V2_EMB = {'path': '', 'vec': {}}                          # --v2-search embed: 글자 sha1 → 벡터(out 폴더 emb_cache.json)
+V2_EMB_MIN = 0.60                                         # 임베딩 검색 문턱(측정 창 ② 사전고정 10 — 설계에 값이 없어 측정 전에 고정)
+
+
+def _emb_key(kind: str, text: str) -> str:
+    return hashlib.sha1(f'{kind}\x00{text}'.encode('utf-8')).hexdigest()
+
+
+def v2_emb_prepare(snap: dict, ids: list) -> None:
+    """--v2-search embed: 검색에 쓸 벡터를 한 번에 만든다(Voyage, embed_util — 기사 질의 = 제목 + 요약, 행 = 제목). 캐시 파일에 쌓는다."""
+    import embed_util
+    if V2_EMB['path'] and os.path.exists(V2_EMB['path']) and not V2_EMB['vec']:
+        with open(V2_EMB['path'], encoding='utf-8') as f:
+            V2_EMB['vec'] = json.load(f)
+    need = {}
+    for r in snap.get('feedback_v2') or []:
+        k = _emb_key('doc', r['title'])
+        if k not in V2_EMB['vec']:
+            need[k] = ('document', r['title'])
+    for cid in ids:
+        art = snap['articles'].get(cid) or {}
+        q = f"{art.get('title', '')} {art.get('screen_text') or ''}".strip()
+        k = _emb_key('query', q)
+        if k not in V2_EMB['vec']:
+            need[k] = ('query', q)
+    for typ in ('document', 'query'):
+        todo = [(k, t) for k, (ty, t) in need.items() if ty == typ]
+        for i in range(0, len(todo), 64):
+            part = todo[i:i + 64]
+            vecs = embed_util.get_embeddings([t for _k, t in part], input_type=typ)
+            for (k, _t), v in zip(part, vecs):
+                V2_EMB['vec'][k] = v
+    if need:
+        with open(V2_EMB['path'], 'w', encoding='utf-8') as f:
+            json.dump(V2_EMB['vec'], f)
+        print(f'[V2 임베딩] 새 벡터 {len(need)}개 → {V2_EMB["path"]}')
+
+
+def v2_block2_variant(title: str, summary: str, rows: list, now, cid: str, schema: str = None) -> str:
+    """블록 ② — --v2-search words(기본) = crawler.urgency_v2_block2 그대로 / off = 검색 예시 줄만 뺌(내림·유사는 그대로) /
+    embed = 검색 예시 고르기만 임베딩 코사인 상위 URGENCY_V2_SEARCH_MAX·≥ V2_EMB_MIN(유사 블록 행 제외) — 나머지 글자 같음.
+    schema = 스키마 이름(줄의 등급 낱말·옛 뜻 사례 제외가 스키마를 따른다 — crawler.urgency_v2_block2 설명)."""
+    import crawler
+    mode = V2_CTX['search']
+    if mode == 'words':
+        return crawler.urgency_v2_block2(title, summary, rows, now=now, exclude_news_id=cid, schema=schema)
+    keep = crawler.URGENCY_V2_SEARCH_MAX
+    try:
+        crawler.URGENCY_V2_SEARCH_MAX = 0
+        base = crawler.urgency_v2_block2(title, summary, rows, now=now, exclude_news_id=cid, schema=schema)
+    finally:
+        crawler.URGENCY_V2_SEARCH_MAX = keep
+    if mode == 'off':
+        return base
+    rows = [r for r in rows or [] if r.get('news_id') != cid]
+    tt = crawler._fb_tokens(title) - crawler._FB_COMMON
+    sim_ids = set()
+    if len(tt) >= crawler.FB_SIMILAR_MIN:            # 유사 블록에 실린 행(crawler.urgency_v2_block2와 같은 고르기)은 검색에서 뺀다
+        scored = []
+        for r in rows:
+            ft = crawler._fb_tokens(r['title']) - crawler._FB_COMMON
+            ov = len(tt & ft)
+            if ov >= crawler.FB_SIMILAR_MIN and ov / min(len(tt), len(ft)) >= crawler.FB_SIMILAR_RATIO:
+                scored.append((ov, r))
+        sim_ids = {id(r) for _ov, r in sorted(scored, key=lambda x: -x[0])[:crawler.FB_SIMILAR_MAX]}
+    q = V2_EMB['vec'].get(_emb_key('query', f'{title} {summary or ""}'.strip()))
+    if not q:
+        raise SystemExit(f'임베딩 없음: {cid}')
+
+    def cos(a, b):
+        na = sum(x * x for x in a) ** 0.5
+        nb = sum(x * x for x in b) ** 0.5
+        return sum(x * y for x, y in zip(a, b)) / (na * nb) if na and nb else 0.0
+    found = []
+    for r in rows:
+        if id(r) in sim_ids:
+            continue
+        v = V2_EMB['vec'].get(_emb_key('doc', r['title']))
+        c = cos(q, v) if v else 0.0
+        if c >= V2_EMB_MIN:
+            found.append((c, r))
+    search = [r for _c, r in sorted(found, key=lambda x: -x[0])][:keep]
+    if not search:
+        return base
+    return crawler._URGENCY_V2_SEARCH_HEAD + '\n'.join(crawler._v2_fb_line(r, schema) for r in search) + base
 V2_OUT_TOK = {'off': 70, 'adaptive': 300}                 # 출력 어림(11-09 첫 실호출 H1 66토큰, adaptive는 추론 몫)
 V2_TOK_PER_CHAR = 1.16                                     # 블록 ① 5,564토큰 / 4,807자(11-09 첫 실호출, 스키마 포함)
 
@@ -867,9 +958,11 @@ def judge_v2(client, item: dict) -> dict:
         try:
             t0 = time.time()
             resp = client.messages.create(**req)
-            p = crawler.parse_urgency_v2(resp)
+            p = crawler.parse_urgency_v2(resp, item.get('schema') or None)
             u = resp.usage
             out = {'grade': p.get('grade') if p.get('ok') else None, 'scope': p.get('scope'), 'basis': p.get('basis'),
+                   'impact': p.get('impact'), 'schema': item.get('schema') or crawler.URGENCY_V2_SCHEMA_NAME,
+                   'block2': item.get('block2') or 'on',
                    'reason': p.get('reason'), 'parse': 'ok' if p.get('ok') else p.get('why'),
                    'raw': p.get('raw') or '', 'ms': int((time.time() - t0) * 1000),
                    'in': getattr(u, 'input_tokens', 0) or 0, 'out': getattr(u, 'output_tokens', 0) or 0,
@@ -1012,6 +1105,9 @@ def run_variants(a, fx, snap):
             raise SystemExit('V2: 기준문 v2 파일을 못 읽었다(--criteria-file)')
         ids = [cid for var in v2_vars for cid in set_ids(fx, a.sets or VARIANTS[var]['sets'], snap)]
         ensure_v2_snapshot(snap, ids, os.path.join(a.out, 'inputs.json'), [s['id'] for s in fx['synth']])
+        if V2_CTX['search'] == 'embed':
+            V2_EMB['path'] = os.path.join(a.out, 'emb_cache.json')
+            v2_emb_prepare(snap, ids)
         arm = v2_arm()
         print(f"[V2] 기준문 {V2_CTX['crit_sha'][:12]}({len(V2_CTX['criteria'])}자) · 팔 {V2_ARM or '(인자)'} {json.dumps(arm, ensure_ascii=False)}"
               f" · 피드백 시점 {V2_CTX['asof'] or '지금(누설 있음 — 측정은 --fb-asof)'}")
@@ -1062,7 +1158,7 @@ def run_variants(a, fx, snap):
         if it.get('v2'):                             # V2 — 팔·기준문 지문·피드백 시점을 결과에(같은 var로 여러 조건을 잰다)
             row.update({'v2': True, 'model': it['arm']['model'], 'arm': V2_ARM or 'args',
                         'think': it['arm']['thinking'].get('type'), 'effort': it['arm'].get('effort') or '',
-                        'crit': it['crit'], 'asof': it['asof']})
+                        'crit': it['crit'], 'asof': it['asof'], 'search': V2_CTX['search']})
         with lock:
             fout.write(json.dumps(row, ensure_ascii=False) + '\n'); fout.flush()
             if it['rep'] == 1 and row.get('parse') != 'error':
@@ -2162,12 +2258,20 @@ def main() -> int:
     ap.add_argument('--think', default='off', choices=['off', 'adaptive'], help='5.5 계열의 추론(기본 off = thinking disabled; 4.5에는 무시)')
     ap.add_argument('--effort', default='', choices=['', 'low', 'medium', 'high'], help='--think adaptive일 때 output_config.effort')
     ap.add_argument('--extra', default='', help='임시 세트 X — 기사 id를 쉼표·줄바꿈으로 적은 파일(스냅숏에 더해 읽는다)')
+    ap.add_argument('--v2-search', default='words', choices=['words', 'off', 'embed'],
+                    help='V2 검색 예시 절제(설계 §4): words = 운영 그대로(낱말 ≥3) / off = 검색 예시 줄만 뺌 / embed = Voyage 코사인 ≥0.60 상위 6')
     ap.add_argument('--criteria-file', default='', help='V2 기준문 v2 파일(기본 crawler.URGENCY_V2_CRITERIA_FILE) — 지문을 결과 key·행에 적는다')
     ap.add_argument('--fb-asof', nargs='?', const='created', default='', choices=['', 'created', 'updated'],
                     help="V2 피드백 행을 기사 시각 이전 것만(설계 §4): 값 없음·created = created_at < 기사 created_at / "
                          "updated = updated_at < 기사 created_at(뒤에 고친 행까지 뺌). 없으면 지금 행 전부(측정에는 쓰지 말 것)")
     ap.add_argument('--arm', default='', choices=['', 'H1', 'H2', 'H3', 'S1', 'O1'],
                     help='V2 팔(crawler.URGENCY_V2_ARMS — 모델·추론·effort·max_tokens). 없으면 --model/--think/--effort로 만든다')
+    ap.add_argument('--schema', default='', choices=['', 'impact', 'impact4', 'v2'],
+                    help='V2 출력 스키마(crawler.URGENCY_V2_SCHEMAS): impact = scope·impact·grade·basis·reason(새 낱말) / impact4 = impact 칸 없는 '
+                         '4칸(새 낱말) / v2 = 11-09 옛 스키마(즉시대응…). 없으면 운영 스키마(crawler.URGENCY_V2_SCHEMA_NAME). 결과 key·행에 들어간다')
+    ap.add_argument('--v2-block2', default='on', choices=['on', 'off'],
+                    help='V2 블록 ②(검색 예시·최근 7일 내림·유사): on = 운영 그대로 / off = 블록 없이(2026-12-10 설계 §4 — 옛 뜻 예시가 새 기준을 '
+                         '누르는지 절제로 재는 기준 팔)')
     a = ap.parse_args()
     set_model(a.model, a.think, a.effort)
     if a.arm:
@@ -2185,6 +2289,9 @@ def main() -> int:
             raise SystemExit(f'V2 기준문 파일을 못 읽었다: {cpath} ({e})')
         V2_CTX['crit_sha'] = hashlib.sha256(V2_CTX['criteria'].encode('utf-8')).hexdigest()
         V2_CTX['asof'] = a.fb_asof
+        V2_CTX['search'] = a.v2_search
+        V2_CTX['schema'] = a.schema
+        V2_CTX['block2'] = a.v2_block2
         if V2_CTX['crit_sha'] != crawler.URGENCY_V2_CRITERIA_SHA256:
             print(f"⚠️ V2 기준문 지문 {V2_CTX['crit_sha'][:12]}이 운영 잠금 {crawler.URGENCY_V2_CRITERIA_SHA256[:12]}과 다르다 — "
                   '손질본 측정이면 정상(배포 때 잠금·상수를 이 글자로)')

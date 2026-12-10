@@ -1,0 +1,21 @@
+{
+  "_about": "재보도 내림(규칙 R1, 2026-12-10)의 「내리기 전 등급」 — urgency_rules.py pre_lower_level ≡ _shared/urgency_rules.js preLowerLevel. level = news_feed 저장 공통 등급, lowered_by = news_feed.urgency_lowered_by, human_edited = 공통 importance_feedback 행(사람 수정)이 있는가. 사내판도 이 파일을 그대로 복사한다.",
+  "cases": [
+    {"name": "재보도로 내린 보통 → 긴급", "level": "보통", "lowered_by": "repeat", "human_edited": false, "expect": "긴급"},
+    {"name": "재보도 표시 + 사람이 그 뒤 고침 → 저장값", "level": "보통", "lowered_by": "repeat", "human_edited": true, "expect": "보통"},
+    {"name": "재보도 표시인데 저장값이 긴급(사람이 다시 올림) → 긴급", "level": "긴급", "lowered_by": "repeat", "human_edited": true, "expect": "긴급"},
+    {"name": "재보도 표시인데 저장값이 긴급(표시만 남음) → 긴급", "level": "긴급", "lowered_by": "repeat", "human_edited": false, "expect": "긴급"},
+    {"name": "재보도 표시인데 저장값이 참고(사람이 참고로) → 참고", "level": "참고", "lowered_by": "repeat", "human_edited": true, "expect": "참고"},
+    {"name": "재보도 표시인데 저장값이 참고(사람 수정 기록 없음) → 참고", "level": "참고", "lowered_by": "repeat", "human_edited": false, "expect": "참고"},
+    {"name": "2차 확인이 내린 보통 → 그대로", "level": "보통", "lowered_by": "check", "human_edited": false, "expect": "보통"},
+    {"name": "내림 전파로 내린 보통 → 그대로", "level": "보통", "lowered_by": "propagate", "human_edited": false, "expect": "보통"},
+    {"name": "운영자 사건 내림 → 그대로", "level": "보통", "lowered_by": "operator-event", "human_edited": false, "expect": "보통"},
+    {"name": "표시 없는 보통 → 그대로", "level": "보통", "lowered_by": null, "human_edited": false, "expect": "보통"},
+    {"name": "표시 없는 긴급 → 그대로", "level": "긴급", "lowered_by": null, "human_edited": false, "expect": "긴급"},
+    {"name": "표시 없는 참고 → 그대로", "level": "참고", "lowered_by": null, "human_edited": false, "expect": "참고"},
+    {"name": "빈 글 표시 → 그대로", "level": "보통", "lowered_by": "", "human_edited": false, "expect": "보통"},
+    {"name": "대소문자가 다른 표시는 재보도가 아니다", "level": "보통", "lowered_by": "Repeat", "human_edited": false, "expect": "보통"},
+    {"name": "등급이 없으면 받은 값 그대로(null)", "level": null, "lowered_by": "repeat", "human_edited": false, "expect": null},
+    {"name": "등급 셋 밖의 값은 받은 값 그대로", "level": "즉시대응", "lowered_by": "repeat", "human_edited": false, "expect": "즉시대응"}
+  ]
+}

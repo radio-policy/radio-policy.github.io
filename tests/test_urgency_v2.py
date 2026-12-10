@@ -50,37 +50,80 @@ def _resp(obj=None, text=None, stop='end_turn'):
 
 
 def _lock_text() -> str:
-    return json.dumps({'schema': crawler.URGENCY_V2_SCHEMA, 'arms': crawler.URGENCY_V2_ARMS,
+    return json.dumps({'schemas': crawler.URGENCY_V2_SCHEMAS, 'schema_name': crawler.URGENCY_V2_SCHEMA_NAME,
+                       'arms': crawler.URGENCY_V2_ARMS,
                        'heads': [crawler._URGENCY_V2_SEARCH_HEAD, crawler._URGENCY_V2_LOWERED_HEAD,
                                  crawler._URGENCY_V2_SIMILAR_HEAD],
                        'limits': [crawler.URGENCY_V2_SEARCH_MAX, crawler.URGENCY_V2_SEARCH_MIN, crawler.URGENCY_V2_LOWERED_MAX,
-                                  crawler.URGENCY_V2_LOWERED_DAYS, crawler.URGENCY_V2_REASON_MAX]},
+                                  crawler.URGENCY_V2_LOWERED_DAYS, crawler.URGENCY_V2_REASON_MAX],
+                       'fb_cutover': crawler.URGENCY_V2_FB_CUTOVER},
                       ensure_ascii=False, sort_keys=True)
 
 
-# 스키마 + 팔 + 블록 머리말 + 상한의 지문 — 바꾸면 이 값도 바뀐다(tools_urgency_probe V2로 다시 잰 뒤에만 고칠 것)
-LOCK_V2 = '7b60b70fe7ae400f2185b196363e455b4b278da55a7ffe24fd315f1202bb637a'
+# 스키마 셋(운영 후보 이름 포함) + 팔 + 블록 머리말 + 상한 + 예시 뜻이 바뀐 날의 지문 — 바꾸면 이 값도 바뀐다
+# (tools_urgency_probe V2로 다시 잰 뒤에만 고칠 것). 2026-12-10 「회사 임팩트 + 새 소식」 기준으로 다시 잠금(측정 전 — 아직 운영 v1).
+LOCK_V2 = 'eab5b544377d6c01686fb74fe14c177b980e615fe9f251b216f8b5fc5e4cf816'
+# 11-09 스키마('v2')는 글자 그대로 남는다 — 옛 측정 재현용(탐침 --schema v2). 11-09 잠금(스키마 하나 + 팔 + 머리말 + 상한)의 그 값
+LOCK_V2_1109 = '7b60b70fe7ae400f2185b196363e455b4b278da55a7ffe24fd315f1202bb637a'
 
 
 # ── 잠금 ───────────────────────────────────────────────────────────────────────────────────────
 class TestLocks(unittest.TestCase):
-    def test_schema_is_appendix_b(self):
-        """설계 부록 B 그대로 — 칸 순서 scope → grade → basis → reason, basis enum에 「기관장 발언」, reason 40자."""
+    def test_schema_is_impact(self):
+        """12-10 설계 §4 — 칸 순서 scope → impact → grade → basis → reason, 새 답 낱말, basis에 「대표–장차관 만남」."""
         s = crawler.URGENCY_V2_SCHEMA
-        self.assertEqual(list(s['properties']), ['scope', 'grade', 'basis', 'reason'])
-        self.assertEqual(s['required'], ['scope', 'grade', 'basis', 'reason'])
+        self.assertEqual(crawler.URGENCY_V2_SCHEMA_NAME, 'impact')
+        self.assertIs(s, crawler.URGENCY_V2_SCHEMAS['impact'])
+        self.assertEqual(list(s['properties']), ['scope', 'impact', 'grade', 'basis', 'reason'])
+        self.assertEqual(s['required'], ['scope', 'impact', 'grade', 'basis', 'reason'])
         self.assertIs(s['additionalProperties'], False)
         self.assertEqual(s['properties']['scope']['enum'], ['통신', '언저리', '타영역'])
+        self.assertEqual(s['properties']['impact']['enum'], ['직접', '공통', '번짐', '지정', '없음'])
+        self.assertEqual(s['properties']['grade']['enum'], ['긴급', '보통', '참고'])
+        self.assertEqual(s['properties']['basis']['enum'],
+                         ['통신사·통신망 사고', '국감 증인', '제도', '주파수', '정부·통신3사 공동', 'SKT 당사자',
+                          '경쟁사 공통 규제', '기관장 발언', '플랫폼 규제', '대표–장차관 만남', '없음'])
+        self.assertEqual(s['properties']['reason'], {'type': 'string', 'maxLength': 40})
+        self.assertEqual(crawler.URGENCY_V2_REASON_MAX, 40)
+        self.assertEqual(crawler.URGENCY_V2_MEET, '대표–장차관 만남', '기준문과 같은 글자(en dash)')
+        s4 = crawler.URGENCY_V2_SCHEMAS['impact4']
+        self.assertEqual(list(s4['properties']), ['scope', 'grade', 'basis', 'reason'], '4칸 팔 — impact 없음')
+        self.assertEqual(s4['properties']['grade'], s['properties']['grade'])
+        self.assertEqual(s4['properties']['basis'], s['properties']['basis'])
+
+    def test_old_schema_kept(self):
+        """11-09 스키마는 글자 그대로(옛 측정 재현) — 칸 순서 scope → grade → basis → reason, 옛 답 낱말."""
+        s = crawler.URGENCY_V2_SCHEMAS['v2']
+        self.assertEqual(list(s['properties']), ['scope', 'grade', 'basis', 'reason'])
         self.assertEqual(s['properties']['grade']['enum'], ['즉시대응', '금주검토', '동향파악'])
         self.assertEqual(s['properties']['basis']['enum'],
                          ['통신사·통신망 사고', '대규모 유출', '국감 증인', '제도', '주파수', '정부·통신3사 공동', 'SKT 당사자',
                           '플랫폼 개인정보', '경쟁사 공통 규제', '기관장 발언', '없음'])
-        self.assertEqual(s['properties']['reason'], {'type': 'string', 'maxLength': 40})
-        self.assertEqual(crawler.URGENCY_V2_REASON_MAX, 40)
+        old = json.dumps({'schema': s, 'arms': crawler.URGENCY_V2_ARMS,
+                          'heads': [crawler._URGENCY_V2_SEARCH_HEAD, crawler._URGENCY_V2_LOWERED_HEAD,
+                                    crawler._URGENCY_V2_SIMILAR_HEAD],
+                          'limits': [crawler.URGENCY_V2_SEARCH_MAX, crawler.URGENCY_V2_SEARCH_MIN,
+                                     crawler.URGENCY_V2_LOWERED_MAX, crawler.URGENCY_V2_LOWERED_DAYS,
+                                     crawler.URGENCY_V2_REASON_MAX]}, ensure_ascii=False, sort_keys=True)
+        self.assertEqual(hashlib.sha256(old.encode('utf-8')).hexdigest(), LOCK_V2_1109,
+                         '11-09 잠금이 옛 스키마로 그대로 나온다 — 팔·머리말·상한도 그때와 같다')
 
     def test_lock(self):
         h = hashlib.sha256(_lock_text().encode('utf-8')).hexdigest()
         self.assertEqual(h, LOCK_V2, 'v2 스키마·팔·블록 머리말·상한이 바뀌었다 — tools_urgency_probe V2로 다시 잰 뒤에만 지문을 고친다')
+
+    def test_criteria_old_lock_kept(self):
+        """criteria_v2.txt(11-09)는 옛 지문으로 남는다 — 새 파일은 criteria_impact_v0.3.txt."""
+        self.assertEqual(crawler.URGENCY_V2_CRITERIA_SHA256_OLD,
+                         'aee350b9aa216e9959810367b268e2f1d3ffbb44c1e5c1972422df50f01fcce3')
+        self.assertTrue(crawler.URGENCY_V2_CRITERIA_FILE.replace('\\', '/').endswith(
+            'local_docs/긴급도_임팩트기준_261210/criteria_impact_v0.3.txt'))
+        self.assertTrue(crawler.URGENCY_V2_CRITERIA_FILE_OLD.replace('\\', '/').endswith(
+            'local_docs/긴급도_내림원인_261109/criteria_v2.txt'))
+        self.assertNotEqual(crawler.URGENCY_V2_CRITERIA_SHA256, crawler.URGENCY_V2_CRITERIA_SHA256_OLD)
+        if os.path.exists(crawler.URGENCY_V2_CRITERIA_FILE_OLD):
+            with open(crawler.URGENCY_V2_CRITERIA_FILE_OLD, encoding='utf-8') as f:
+                self.assertEqual(hashlib.sha256(f.read().encode('utf-8')).hexdigest(), crawler.URGENCY_V2_CRITERIA_SHA256_OLD)
 
     def test_criteria_lock(self):
         self.assertEqual(len(crawler.URGENCY_V2_CRITERIA_SHA256), 64)
@@ -93,9 +136,10 @@ class TestLocks(unittest.TestCase):
         with open(crawler.URGENCY_V2_CRITERIA_FILE, encoding='utf-8') as f:
             txt = f.read()
         self.assertEqual(hashlib.sha256(txt.encode('utf-8')).hexdigest(), crawler.URGENCY_V2_CRITERIA_SHA256,
-                         'criteria_v2.txt를 손질했다면 잠금 상수를 그 지문으로(측정 표와 함께 기록)')
+                         '기준문 파일을 손질했다면 잠금 상수를 그 지문으로(측정 표와 함께 기록)')
         self.assertIn('[출력] JSON 한 개', txt)
         self.assertNotIn('실측:', txt, '「실측:」 각주는 v2에서 지운다(설계 §2-3 5)')
+        self.assertIn(crawler.URGENCY_V2_MEET, txt, 'basis 「대표–장차관 만남」은 기준문과 같은 글자')
 
     def test_v1_untouched(self):
         """v1 글자·인자는 그대로(#264·#267·#268) — 2차 확인 잠금(test_urgency_check)과 별도로 v2가 v1 상수를 쓰지 않는지."""
@@ -221,25 +265,82 @@ class TestRequestAndParse(unittest.TestCase):
 
     def test_parse(self):
         f = crawler.parse_urgency_v2
-        ok = f(_resp({'scope': '통신', 'grade': '즉시대응', 'basis': '제도', 'reason': '가' * 60}))
-        self.assertEqual(ok, {'ok': True, 'scope': '통신', 'grade': '긴급', 'basis': '제도', 'reason': '가' * 40})
-        self.assertEqual(f(_resp({'scope': '언저리', 'grade': '금주검토', 'basis': '없음', 'reason': ' 해설\n기사 '}))['reason'],
-                         '해설 기사')
+        ok = f(_resp({'scope': '통신', 'impact': '공통', 'grade': '긴급', 'basis': '제도', 'reason': '가' * 60}))
+        self.assertEqual(ok, {'ok': True, 'scope': '통신', 'impact': '공통', 'grade': '긴급', 'basis': '제도',
+                              'reason': '가' * 40})
+        self.assertEqual(f(_resp({'scope': '언저리', 'impact': '없음', 'grade': '보통', 'basis': '없음',
+                                  'reason': ' 해설\n기사 '}))['reason'], '해설 기사')
         self.assertEqual(f(_resp(text='', stop='refusal'))['why'], 'refusal')
         self.assertEqual(f(_resp(text='{"scope":', stop='max_tokens'))['why'], 'max_tokens')
-        self.assertEqual(f(_resp(text='즉시대응'))['why'], 'parse')
+        self.assertEqual(f(_resp(text='긴급'))['why'], 'parse')
         self.assertEqual(f(_resp(text='[1]'))['why'], 'parse')
-        self.assertEqual(f(_resp({'scope': '통신', 'grade': '긴급', 'basis': '제도', 'reason': ''}))['why'], 'schema')
-        self.assertEqual(f(_resp({'scope': '통신', 'grade': '즉시대응', 'basis': '제도'}))['why'], 'schema', 'reason 빠짐')
-        c1 = f(_resp({'scope': '통신', 'grade': '즉시대응', 'basis': '없음', 'reason': 'r'}))
-        c2 = f(_resp({'scope': '통신', 'grade': '동향파악', 'basis': '제도', 'reason': 'r'}))
-        self.assertEqual((c1['ok'], c1['why'], c1['grade']), (False, 'contradict', '긴급'))
-        self.assertEqual((c2['ok'], c2['why'], c2['grade']), (False, 'contradict', '참고'), '그 반대도 모순')
+        self.assertEqual(f(_resp({'scope': '통신', 'impact': '공통', 'grade': '긴급', 'basis': '제도', 'reason': 7}))['why'],
+                         'schema', 'reason이 글이 아님')
+        self.assertEqual(f(_resp({'scope': '통신', 'impact': '직통', 'grade': '긴급', 'basis': '제도', 'reason': 'r'}))['why'],
+                         'schema', 'impact enum 밖')
+        self.assertEqual(f(_resp({'scope': '통신', 'impact': '공통', 'grade': '긴급', 'basis': '제도'}))['why'], 'schema',
+                         'reason 빠짐')
+        self.assertEqual(f(_resp({'scope': '통신', 'grade': '긴급', 'basis': '제도', 'reason': 'r'}))['why'], 'schema',
+                         '운영 스키마(5칸)에서 impact 빠짐')
+        self.assertEqual(f(_resp({'scope': '통신', 'impact': '공통', 'grade': '즉시대응', 'basis': '제도', 'reason': 'r'}))['why'],
+                         'schema', '옛 답 낱말은 새 스키마 밖')
+        self.assertEqual(f(_resp({'scope': '통신', 'impact': '공통', 'grade': '긴급', 'basis': '대규모 유출', 'reason': 'r'}))['why'],
+                         'schema', '옛 basis는 새 스키마 밖')
+        c1 = f(_resp({'scope': '통신', 'impact': '공통', 'grade': '긴급', 'basis': '없음', 'reason': 'r'}))
+        c2 = f(_resp({'scope': '통신', 'impact': '없음', 'grade': '참고', 'basis': '제도', 'reason': 'r'}))
+        self.assertEqual((c1['ok'], c1['why'], c1['grade'], c1['contra']), (False, 'contradict', '긴급', 'urgent-nobasis'))
+        self.assertEqual((c2['ok'], c2['why'], c2['grade'], c2['contra']), (False, 'contradict', '참고', 'basis-nonurgent'),
+                         '그 반대도 모순')
         thinking_first = SimpleNamespace(content=[SimpleNamespace(type='thinking', thinking=''),
                                                   SimpleNamespace(type='text', text=json.dumps(
-                                                      {'scope': '타영역', 'grade': '동향파악', 'basis': '없음', 'reason': 'x'}))],
+                                                      {'scope': '타영역', 'impact': '없음', 'grade': '참고', 'basis': '없음',
+                                                       'reason': 'x'}))],
                                          stop_reason='end_turn')
         self.assertTrue(f(thinking_first)['ok'], '글 블록만 읽는다(앞에 thinking 블록)')
+
+    def test_contradiction_rules(self):
+        """12-10 설계 §4 모순 규칙 — 긴급 ∧ basis 없음 · 그 반대 · 긴급 ∧ impact 없음 · 만남 ↔ 지정 · 언저리 ∧ 긴급은 번짐 + 좁은 근거만."""
+        c = crawler.v2_contradiction
+        M, PF = crawler.URGENCY_V2_MEET, crawler.URGENCY_V2_PLATFORM
+        self.assertEqual(c('통신', '공통', '긴급', '제도'), '')
+        self.assertEqual(c('통신', '없음', '보통', '없음'), '')
+        self.assertEqual(c('통신', '공통', '긴급', '없음'), 'urgent-nobasis')
+        self.assertEqual(c('통신', '없음', '참고', '제도'), 'basis-nonurgent')
+        self.assertEqual(c('통신', '없음', '긴급', '제도'), 'urgent-noimpact')
+        self.assertEqual(c('통신', '공통', '긴급', M), 'meet-mismatch', '만남인데 impact가 지정이 아님')
+        self.assertEqual(c('통신', '지정', '긴급', '제도'), 'meet-mismatch', '지정인데 basis가 만남이 아님')
+        self.assertEqual(c('타영역', '지정', '긴급', M), '', '지정 사건은 영역을 따지지 않는다')
+        self.assertEqual(c('언저리', '지정', '긴급', M), '', '언저리 ∧ 긴급에서도 만남은 예외(구현 창 메모)')
+        self.assertEqual(c('언저리', '번짐', '긴급', PF), '', '언저리 예외 ⓑⓒ — basis는 플랫폼 규제')
+        self.assertEqual(c('언저리', '번짐', '긴급', '기관장 발언'), 'edge-urgent', '언저리에서 다른 근거로는 긴급이 못 된다')
+        self.assertEqual(c('언저리', '번짐', '긴급', '제도'), 'edge-urgent')
+        self.assertEqual(c('언저리', '공통', '긴급', PF), '', '설계의 모순 조합은 impact 길까지 묶지 않는다(번짐은 기준문의 안내)')
+        self.assertEqual(c('언저리', '번짐', '보통', '없음'), '', '긴급이 아니면 impact는 묶지 않는다(조건 ③ 탈락은 정상)')
+        # 4칸 스키마(impact 없음) — impact 줄은 건너뛴다
+        self.assertEqual(c('통신', None, '긴급', '제도'), '')
+        self.assertEqual(c('통신', None, '긴급', M), '')
+        self.assertEqual(c('언저리', None, '긴급', '제도'), 'edge-urgent')
+        self.assertEqual(c('언저리', None, '긴급', PF), '')
+
+    def test_parse_other_schemas(self):
+        f = crawler.parse_urgency_v2
+        old = f(_resp({'scope': '통신', 'grade': '즉시대응', 'basis': '제도', 'reason': '가' * 60}), 'v2')
+        self.assertEqual(old, {'ok': True, 'scope': '통신', 'grade': '긴급', 'basis': '제도', 'reason': '가' * 40},
+                         '11-09 스키마는 종전 해석 그대로(impact 없음)')
+        self.assertEqual(f(_resp({'scope': '통신', 'grade': '동향파악', 'basis': '제도', 'reason': 'r'}), 'v2')['why'], 'contradict')
+        self.assertEqual(f(_resp({'scope': '통신', 'grade': '긴급', 'basis': '제도', 'reason': 'r'}), 'v2')['why'], 'schema')
+        four = f(_resp({'scope': '통신', 'grade': '긴급', 'basis': '주파수', 'reason': 'r'}), 'impact4')
+        self.assertEqual((four['ok'], four['grade'], four['basis']), (True, '긴급', '주파수'))
+        self.assertNotIn('impact', four)
+        self.assertEqual(f(_resp({'scope': '언저리', 'grade': '긴급', 'basis': '제도', 'reason': 'r'}), 'impact4')['contra'],
+                         'edge-urgent')
+
+    def test_reason_text_carries_impact(self):
+        """impact는 새 칸 없이 urgency_reason 앞 「[공통] 」 머리표로 남긴다(벌크 upsert 키 집합 불변)."""
+        self.assertEqual(crawler.v2_reason_text({'impact': '공통', 'reason': '고시 개정'}), '[공통] 고시 개정')
+        self.assertEqual(crawler.v2_reason_text({'impact': '없음', 'reason': '해설'}), '[없음] 해설')
+        self.assertEqual(crawler.v2_reason_text({'reason': '해설'}), '해설', 'impact 없는 표(4칸·옛 스키마)는 이유 그대로')
+        self.assertIsNone(crawler.v2_reason_text({'reason': None}))
 
     def test_classify_v2_request_equals_builder_and_probe(self):
         """운영 classify_urgency_v2의 요청 = urgency_v2_request(_urgency_user_msg, 기준문, block2) = 탐침 V2의 요청."""
@@ -249,9 +350,11 @@ class TestRequestAndParse(unittest.TestCase):
             def __init__(self, **kw):
                 self.kw = kw
                 self.messages = SimpleNamespace(create=lambda **k: calls.append(k) or _resp(
-                    {'scope': '통신', 'grade': '즉시대응', 'basis': '제도', 'reason': '고시 개정'}))
+                    {'scope': '통신', 'impact': '공통', 'grade': '긴급', 'basis': '제도', 'reason': '고시 개정'}))
+        # 「최근 내린 사례」 구역은 7일 창 — 고정 날짜(11-05)로 두면 시험이 날짜가 지나며 깨진다 → 지금 기준 하루 전
+        fb_at = (datetime.now(timezone.utc) - timedelta(days=1)).isoformat()
         rows = [{'id': 1, 'news_id': 'n0', 'title': '정부 5G 주파수 재할당 대가 산정 방식 확정', 'user_importance': '보통',
-                 'ai_importance': '긴급', 'created_at': '2026-11-05T01:00:00+00:00', 'updated_at': '2026-11-05T01:00:00+00:00',
+                 'ai_importance': '긴급', 'created_at': fb_at, 'updated_at': fb_at,
                  'reason': '정부안 전 단계'}]
         title, body, summ = '정부 5G 주파수 재할당 대가 산정 방식 확정 발표', '과기정통부가 … ' * 30, '요약 글'
         with mock.patch.object(crawler, 'ANTHROPIC_API_KEY', 'k'), \
@@ -357,8 +460,13 @@ class TestBlock2(unittest.TestCase):
         self.assertNotIn(crawler._URGENCY_V2_SIMILAR_HEAD, b)
         self.assertTrue(b.startswith(crawler._URGENCY_V2_SEARCH_HEAD))
         sec = b.split(crawler._URGENCY_V2_LOWERED_HEAD)[0]
-        self.assertIn('- "알뜰폰 도매대가 협상 결렬 정부 중재" → 금주검토 (11-08, 비통신 후속 아님)', sec)
-        self.assertIn('- "알뜰폰 도매대가 인하 협상 시작" → 즉시대응 (10-20)', sec)
+        self.assertIn('- "알뜰폰 도매대가 협상 결렬 정부 중재" → 보통 (11-08, 비통신 후속 아님)', sec)
+        self.assertIn('- "알뜰폰 도매대가 인하 협상 시작" → 긴급 (10-20)', sec)
+        self.assertNotIn('금주검토', b, '새 스키마의 예시 줄은 새 답 낱말(긴급·보통·참고)')
+        self.assertNotIn('즉시대응', b)
+        old = crawler.urgency_v2_block2('도매대가 재개 소식', '알뜰폰 도매대가 협상이 정부 중재로 다시', rows, now=NOW, schema='v2')
+        self.assertIn('- "알뜰폰 도매대가 협상 결렬 정부 중재" → 금주검토 (11-08, 비통신 후속 아님)', old, '옛 스키마는 11-09 글자 그대로')
+        self.assertIn('- "알뜰폰 도매대가 인하 협상 시작" → 즉시대응 (10-20)', old)
         self.assertNotIn('도매대가 논란', sec, '겹침 3 미만은 안 쓴다(#264 눈금)')
         self.assertLess(sec.index('협상 결렬'), sec.index('인하 협상'), '겹침 많은 순')
         many = [FB(i, f'국감 증인 채택 통신 3사 대표 출석 {i}', days_ago=10 + i) for i in range(10)]
@@ -392,6 +500,23 @@ class TestBlock2(unittest.TestCase):
         b_own = crawler.urgency_v2_block2(title, '', rows, now=NOW, exclude_news_id='own')
         self.assertEqual(b_own.split(crawler._URGENCY_V2_SIMILAR_HEAD)[1].count('- "'), 1, '측정 — 그 기사 자신의 행은 뺀다')
         self.assertEqual(crawler.urgency_v2_block2(title, '', [], now=NOW), '')
+
+    def test_old_meaning_rows_excluded(self):
+        """Q10 — 뜻이 바뀐 날 앞에 매긴, 제외 목록의 행은 새 스키마의 세 구역 모두에서 빠진다(표는 그대로, 블록에서만)."""
+        self.assertEqual(crawler.URGENCY_V2_FB_EXCLUDE, frozenset(), '목록은 측정 창·운영자가 채운다 — 비면 종전 고르기')
+        title = '6G 표준화 로드맵 정부 발표 통신3사 참여'
+        rows = [FB(1, '6G 표준화 로드맵 정부 발표 통신3사 협의', days_ago=2, news='old6g'),
+                FB(2, '6G 표준화 로드맵 정부 발표 통신3사 후속', days_ago=3, news='keep')]
+        base = crawler.urgency_v2_block2(title, '', rows, now=NOW)
+        self.assertIn('통신3사 협의', base)
+        cut = crawler.urgency_v2_block2(title, '', rows, now=NOW, exclude={'old6g'})
+        self.assertNotIn('통신3사 협의', cut, '유사·최근 내린·검색 구역 어디에도 없다')
+        self.assertIn('통신3사 후속', cut)
+        with mock.patch.object(crawler, 'URGENCY_V2_FB_CUTOVER', '2026-11-01T00:00:00+09:00'):
+            after = crawler.urgency_v2_block2(title, '', rows, now=NOW, exclude={'old6g'})
+        self.assertIn('통신3사 협의', after, '뜻이 바뀐 날 뒤에 매긴 행은 목록에 있어도 남는다')
+        old = crawler.urgency_v2_block2(title, '', rows, now=NOW, schema='v2', exclude={'old6g'})
+        self.assertIn('통신3사 협의', old, '옛 스키마는 제외 목록을 쓰지 않는다(11-09 재현)')
 
     def test_probe_asof(self):
         rows = [FB(1, 'a', days_ago=3), FB(2, 'b', days_ago=1, upd_days=0.1)]
@@ -479,6 +604,19 @@ class TestGradeUrgencyV2(unittest.TestCase):
             self.assertIn(k, items[0])
         self.assertIn('[v2 판정기·v2] 대상 5 · 성공 4 · 실패 1(refusal 1)', log)
         self.assertEqual(crawler._URGENCY_V2_RUN['v2_urgent'], 2)
+
+    def test_v2_meet_skips_scope_cap_and_reason_prefix(self):
+        """대표–장차관 만남(지정 사건)은 영역 상한에 걸리지 않는다 + impact는 urgency_reason 머리표로."""
+        M = crawler.URGENCY_V2_MEET
+        items = [{'title': '대표 장관 면담', 'url': 'u1'}, {'title': '드론 배송', 'url': 'u2'}]
+        res = {'대표 장관 면담': dict(V('긴급', s='타영역', b=M, r='AI 투자 논의'), impact='지정'),
+               '드론 배송': dict(V('긴급', s='타영역', r='무관'), impact='공통')}
+        self._grade(items, 'v2', lambda t, c, s: res[t])
+        self.assertEqual([i['urgency'] for i in items], ['긴급', '보통'], '만남은 타영역이어도 긴급 그대로')
+        self.assertEqual([i['urgency_check_capped'] for i in items], [False, True])
+        self.assertEqual([i['urgency_lowered_by'] for i in items], [None, 'check'])
+        self.assertEqual(items[0]['urgency_v2_basis'], M)
+        self.assertEqual([i['urgency_reason'] for i in items], ['[지정] AI 투자 논의', '[공통] 무관'])
 
     def test_v2_floor_and_human_independent(self):
         items = [{'title': '국감증인 기사', 'url': 'u1'}]

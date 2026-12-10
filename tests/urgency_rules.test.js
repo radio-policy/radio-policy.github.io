@@ -104,5 +104,13 @@ T.source_allowed_cases.forEach(function (c) {
 });
 eq('NFD 문장 케이스가 실제로 NFD',T.sentence_cases.some(function (c) { return c.title !== c.title.normalize('NFC'); }), true);
 
+// ── 재보도 내림의 「내리기 전 등급」(2026-12-10, 규칙 R1) — Python tests/test_urgency_repeat.py와 같은 파일 ──
+var PL = JSON.parse(fs.readFileSync(path.join(__dirname, 'fixtures', 'urgency_prelower_cases.json'), 'utf8'));
+PL.cases.forEach(function (c) {
+  eq('[내리기 전] ' + c.name, UR.preLowerLevel(c.level, c.lowered_by, c.human_edited), c.expect);
+});
+eq('[내리기 전] 셋째 인자를 안 주면 사람 수정 없음', UR.preLowerLevel('보통', 'repeat'), '긴급');
+eq('[내리기 전] 표시 값', UR.LOWERED_REPEAT, 'repeat');
+
 console.log('\n' + (total - fails) + '/' + total + ' 통과');
 if (fails) process.exit(1);

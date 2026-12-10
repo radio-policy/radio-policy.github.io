@@ -42,7 +42,8 @@ import {
   type QueueRow, maxCreatedAt, planSubscriber, watermarkPatch, renderNormalBatch, renderTeamNotices, fetchAllPages,
 } from '../_shared/subscriber_queue.ts';
 import {
-  type HoldLookup, type HoldTeamRow, holdRecheckRows, holdKey, holdTeamsNeeded, holdDropKeys, releasedRowIds,
+  type HoldLookup, type HoldNews, type HoldTeamRow, holdRecheckRows, holdKey, holdTeamsNeeded, holdDropKeys, holdRepeatIds,
+  releasedRowIds,
 } from '../_shared/subscriber_hold.ts';
 import { deliverToSubscriber, migrateNotice } from '../_shared/subscriber_migrate.ts';
 
@@ -231,13 +232,22 @@ export function renderNewsItems(rows: QueueRow[], subTags: string[] | null): str
 async function loadHoldLookup(rows: QueueRow[]): Promise<{ lk: HoldLookup; teamNote: string }> {
   const lk: HoldLookup = { news: null, teamRows: null, rulesById: null, divTeams: null };
   const urls = [...new Set(rows.map((r) => (r.news_url || '').trim()).filter(Boolean))];
-  const news = new Map<string, { id: string; urgency: string }>();
+  const news = new Map<string, HoldNews>();
   for (let i = 0; i < urls.length; i += 100) {
-    const { data, error } = await sb.from('news_feed').select('id, url, urgency').in('url', urls.slice(i, i + 100));
+    const { data, error } = await sb.from('news_feed').select('id, url, urgency, urgency_lowered_by').in('url', urls.slice(i, i + 100));
     if (error) { console.error('[보류 등급 재확인 실패 — 이번엔 빼지 않음]', error); return { lk, teamNote: '' }; }
-    for (const r of (data || []) as Array<{ id: string; url: string; urgency: string }>) {
-      news.set(String(r.url).trim(), { id: String(r.id), urgency: String(r.urgency) });
+    for (const r of (data || []) as Array<{ id: string; url: string; urgency: string; urgency_lowered_by: string | null }>) {
+      news.set(String(r.url).trim(), { id: String(r.id), urgency: String(r.urgency), lowered_by: r.urgency_lowered_by ?? null });
     }
+  }
+  // 재보도로 내린 기사(R1, 2026-12-10)는 내리기 전 등급으로 본다 — 사람이 그 뒤 고친 행만 저장값 그대로(holdCommonLevel).
+  // 그런 기사가 있을 때만 사람 수정 기록(공통 importance_feedback)을 읽는다. 조회 실패 = 사람 수정 없음으로 본다(빼지 않는 쪽).
+  const repIds = holdRepeatIds(news);
+  for (let i = 0; i < repIds.length; i += 100) {
+    const { data, error } = await sb.from('importance_feedback').select('news_id').is('team_id', null).in('news_id', repIds.slice(i, i + 100));
+    if (error) { console.error('[보류 재확인 — 사람 수정 기록 조회 실패, 재보도 내림 기사는 빼지 않음]', error); break; }
+    const edited = new Set(((data || []) as Array<{ news_id: string }>).map((r) => String(r.news_id)));
+    for (const g of news.values()) if (edited.has(g.id)) g.human_edited = true;
   }
   lk.news = news;
   const unit = rows.filter((r) => r.topic === 'news');

@@ -15,6 +15,7 @@
 //  teamRuleDecision·effectiveTeamUrgency·divisionUrgency / 팀별 알림 등급(#252) minLevel·alertTeamLevel·
 //  alertDivisionLevel / 문장 조건(#251) hasSentence·sentenceVerdict·sentenceCandidates·sentenceFilteredRules·
 //  teamRuleDecisionJudged·verdictMap. 기존 함수 계약은 그대로 — 함수 추가로만 넓힌다(사내판 감시 대상).
+//  재보도 내림(2026-12-10, 규칙 R1) preLowerLevel — 케이스는 따로 tests/fixtures/urgency_prelower_cases.json.
 //
 //  cite_verify.js와 같은 방식 — ESM export 없이 globalThis.UrgencyRules 에 붙인다(브라우저 <script>·node).
 //  GitLab Pages는 나열된 파일만 싣는다 — .gitlab-ci.yml cp 목록에 이 경로가 있어야 한다.
@@ -177,6 +178,17 @@
     return o !== null && oids.indexOf(o) !== -1;
   }
 
+  // ── 재보도 내림의 「내리기 전 등급」(2026-12-10, 규칙 R1 — Fable 재검토) ─────────────────────────────
+  // Python urgency_rules.py의 pre_lower_level과 같은 규칙(케이스 tests/fixtures/urgency_prelower_cases.json).
+  // 이미 알린 사건의 재보도는 news_feed.urgency·importance가 '보통'으로 저장되고 urgency_lowered_by = 'repeat'가 붙는다.
+  // 알림·묶음·발송 직전 재확인은 저장값 대신 이 값을 쓴다: 재보도로 내린 '보통' → '긴급', 사람이 그 뒤 공통 등급을
+  // 고쳤으면(humanEdited) 저장값, 그 밖(check·propagate·operator-event·없음)은 받은 값 그대로. 함수 추가만.
+  const LOWERED_REPEAT = 'repeat';
+  function preLowerLevel(level, loweredBy, humanEdited) {
+    if (level === '보통' && loweredBy === LOWERED_REPEAT && !humanEdited) return '긴급';
+    return level;
+  }
+
   // ── 문장 조건(#251, 2026-09-27, 설계안 §10-2 — Fable 재검토) ──────────────────────────────────
   // Python urgency_rules.py의 has_sentence·sentence_verdict·sentence_candidates·sentence_filtered_rules·
   // team_rule_decision_judged·verdict_map과 같은 규칙(케이스 urgency_team_cases.json). 판정은 크롤러(Haiku)만 하고
@@ -278,6 +290,7 @@
     minLevel: minLevel, alertTeamLevel: alertTeamLevel, alertDivisionLevel: alertDivisionLevel,
     teamViewLevelMode: teamViewLevelMode, alertTeamLevelMode: alertTeamLevelMode,
     pressOid: pressOid, sourceAllowed: sourceAllowed,
+    LOWERED_REPEAT: LOWERED_REPEAT, preLowerLevel: preLowerLevel,
   };
   root.UrgencyRules = UrgencyRules;
   if (typeof module !== 'undefined' && module.exports) module.exports = UrgencyRules;

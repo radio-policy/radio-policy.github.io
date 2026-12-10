@@ -4952,7 +4952,36 @@ function classifyNewsImportance(news) {
 // 되돌리지 말 것: 1단계에서 `count:'exact'`를 같이 받아 2단계 페이지 수를 정한다(왕복 1회 절약).
 var _newsFullLoaded = false;      // 2단계까지 끝났나
 var _newsFillPromise = null;      // 2단계 진행 중 Promise (중복 실행 방지)
-var NEWS_LIST_COLS = 'id,title,source,category,url,is_read,published_at,created_at,summary,importance,urgency,locked,briefed_date,content_fetched_at,tags,event,urgency_rule,urgency_check_capped';   // urgency_rule = 적중 긴급도 규칙 id(#216), urgency_check_capped = 2차 확인이 긴급→보통으로 내림(#268)
+var NEWS_LIST_COLS = 'id,title,source,category,url,is_read,published_at,created_at,summary,importance,urgency,locked,briefed_date,content_fetched_at,tags,event,urgency_rule,urgency_check_capped,urgency_lowered_by,urgency_event_of';   // urgency_rule = 적중 긴급도 규칙 id(#216), urgency_check_capped = 2차 확인이 긴급→보통으로 내림(#268), urgency_lowered_by 'repeat' = 재보도라 보통으로 저장(2026-12-10) · urgency_event_of = 그 사건의 대표 기사 id
+
+// ── 재보도로 내림(R1, 2026-12-10 — 긴급 = 「회사 임팩트 + 새 소식」) ──
+// 이미 알린 사건의 재보도는 크롤러가 공통 등급을 '보통'으로 저장하고 urgency_lowered_by = 'repeat'로 표시한다(알림 없음).
+// 사람이 그 뒤 공통 등급을 고친 기사(_urFb)는 「재보도로 내림」이 아니다. 내리기 전 등급은 공용 도우미
+// UrgencyRules.preLowerLevel(= Python pre_lower_level, 케이스 tests/fixtures/urgency_prelower_cases.json)로만 읽는다.
+function _isRepeatLowered(n) {
+  return !!n && n.urgency_lowered_by === (UrgencyRules.LOWERED_REPEAT || 'repeat')
+    && (n._common || n.importance || n.urgency) === '보통' && !_urFb.has(String(n.id));
+}
+// 대표 기사 id → 그 기사에 묶여 내려간 재보도 수(불러온 목록 기준). 목록 구성·담당자 수정 집합이 바뀔 때만 다시 센다
+var _repeatMemo = { key: null, counts: {}, any: false };
+function _repeatInfo() {
+  var key = _newsCacheVer + ':' + _urFb.size + ':' + newsDataCache.length;
+  if (_repeatMemo.key !== key) {
+    var counts = {}, any = false;
+    newsDataCache.forEach(function(n) {
+      if (!_isRepeatLowered(n)) return;
+      any = true;
+      if (n.urgency_event_of) counts[String(n.urgency_event_of)] = (counts[String(n.urgency_event_of)] || 0) + 1;
+    });
+    _repeatMemo = { key: key, counts: counts, any: any };
+  }
+  return _repeatMemo;
+}
+function _repeatCountHtml(n) {
+  var c = _repeatInfo().counts[String(n.id)] || 0;
+  return c ? '<span title="이 기사에 묶여 알림 없이 보통으로 저장된 재보도 수 — 「♻️ 재보도로 내림」 칩에서 함께 볼 수 있습니다" '
+    + 'style="font-size:10px;color:var(--text-tertiary);flex-shrink:0;white-space:nowrap">♻️ 재보도 ' + c + '건</span>' : '';
+}
 
 function _newsAbsorb(rows) {
   // 중복 없이 합치고 최신순 정렬 + 중요도 분류. 잠금 기사 별도 조회분도 이 경로로 들어온다(#38).
@@ -5258,6 +5287,7 @@ function _renderSingleItem(n) {
       '<div class="news-item-header" style="display:flex;align-items:center;gap:5px;margin-bottom:3px;flex-wrap:wrap">' +
         '<span style="font-size:10px;font-weight:700;color:' + rule.color + ';background:' + rule.bg + ';padding:1px 7px;border-radius:4px;flex-shrink:0">' + rule.label + '</span>' +
         '<span style="font-size:11px;color:var(--text-tertiary);flex-shrink:0">' + date + '</span>' +
+        _repeatCountHtml(n) +
         (n.source ? '<span class="news-item-source" style="font-size:10px;color:var(--text-tertiary);margin-left:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:90px">' + escHtml(n.source) + '</span>' : '') +
       '</div>' +
       '<div class="news-title" style="font-size:13px;line-height:1.5;word-break:break-word;overflow-wrap:break-word">' + escHtml(n.title) + urlIcon + lockIcon + delIcon + '</div>' +
@@ -5267,9 +5297,16 @@ function _renderSingleItem(n) {
 }
 
 function renderNewsList() {
-  var data = currentNewsFilter === '전체'
-    ? newsDataCache
-    : newsDataCache.filter(function(n) { return n._importance === currentNewsFilter; });
+  // 「♻️ 재보도로 내림」 칩(2026-12-10) — 그런 기사가 하나라도 있을 때만 보인다(없으면 화면이 종전과 같다)
+  var repChip = document.getElementById('news-filter-repeat');
+  if (repChip) repChip.style.display = (currentNewsFilter === '재보도' || _repeatInfo().any) ? '' : 'none';
+  var data;
+  if (currentNewsFilter === '전체') data = newsDataCache;
+  else if (currentNewsFilter === '재보도') {
+    // 재보도로 내린 기사 + 그 사건의 대표 — 잘못 묶인 것을 대표와 나란히 보고 고친다(긴급으로 올리면 다음 수집에 구독자에게 나간다)
+    var repCounts = _repeatInfo().counts;
+    data = newsDataCache.filter(function(n) { return _isRepeatLowered(n) || !!repCounts[String(n.id)]; });
+  } else data = newsDataCache.filter(function(n) { return n._importance === currentNewsFilter; });
 
   // 소스 타입 필터
   if (currentNewsSourceType === 'gov') {
@@ -5337,7 +5374,8 @@ function renderNewsList() {
       var isOpen = !!_newsGroupOpen[gid];
       var gtitle = _groupTitle(group);
       var date = (group[0].published_at || group[0].created_at || '').slice(0, 10);
-      var hasUrgent = group.some(function(n){ return n._importance === '긴급'; });
+      // 묶음 표시는 구성원의 **내리기 전** 최고 등급으로(2026-12-10) — 재보도로 내린 기사가 든 묶음은 긴급 사건이었다
+      var hasUrgent = group.some(function(n){ return n._importance === '긴급' || _isRepeatLowered(n); });
       var badgeColor = hasUrgent ? 'color:#c53030;background:#fff5f5' : 'color:var(--text-secondary);background:var(--bg-secondary)';
       html += '<div style="border:0.5px solid var(--border-secondary);border-radius:var(--radius-md);margin:4px 0;overflow:hidden">' +
         '<div onclick="toggleNewsGroup(\'' + gid + '\')" style="display:flex;align-items:center;gap:8px;padding:9px 12px;background:var(--bg-secondary);cursor:pointer;user-select:none">' +
@@ -5359,6 +5397,7 @@ function renderNewsList() {
                 '<div style="font-size:13px;color:var(--text-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + escHtml(n.title) + urlIcon + '</div>' +
                 newsPreviewHtml(n, '', 'margin-top:2px;font-size:11px;color:var(--text-tertiary);overflow:hidden;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical') +
               '</div>' +
+              _repeatCountHtml(n) +
               '<span style="font-size:11px;color:var(--text-tertiary);flex-shrink:0;margin-left:8px">' + escHtml(n.source||'') + '</span>' +
               '<span data-admin-only onclick="event.stopPropagation();deleteNewsItem(\'' + n.id + '\')" title="기사 삭제" style="' + (canEditNews() ? '' : 'display:none;') + 'cursor:pointer;font-size:11px;color:var(--text-tertiary);opacity:.5;flex-shrink:0;margin-left:6px"><i class="ti ti-trash"></i></span>' +
             '</div>';
@@ -5529,7 +5568,10 @@ async function setNewsImportance(newsId, newVal) {
       fw = await sb.from('importance_feedback').update(fb).eq('id', ex.data[0].id).select('id');
     } else {
       fb.news_id = newsId;
-      fb.ai_importance = oldVal;
+      // 재보도로 내린 기사(urgency_lowered_by 'repeat')를 처음 고칠 때는 **내리기 전 등급**을 적는다(2026-12-10) — 저장값(보통)을
+      // 적으면 「AI 긴급 → 사람 내림」 학습 목록에서 빠지거나, 긴급으로 올렸을 때 「AI 보통 → 사람 긴급」 사례로 뒤집혀 들어간다.
+      // 공통 행이 아직 없으므로 사람 수정 없음(false). 그 밖의 기사는 종전대로 고치기 직전 공통값.
+      fb.ai_importance = UrgencyRules.preLowerLevel ? UrgencyRules.preLowerLevel(oldVal, n.urgency_lowered_by, false) : oldVal;
       fw = await sb.from('importance_feedback').insert(fb).select('id');
     }
     if (fw.error) throw fw.error;
@@ -5672,6 +5714,11 @@ function _commonSourceHtml(n) {
   if (!n) return '';
   var st = 'font-size:10px;color:var(--text-tertiary);white-space:nowrap';
   if (_urFb.has(String(n.id))) return '<span style="' + st + '" title="담당자가 직접 고친 값">· 담당자 수정</span>';
+  // 재보도로 내림(2026-12-10) — 이미 알린 사건의 재보도라 보통으로 저장(알림 없음). 관리자가 긴급으로 올리면 구독자에게 나간다
+  if (_isRepeatLowered(n)) {
+    return '<span style="' + st + '" title="이미 알린 사건의 재보도로 보아 보통으로 저장했습니다(알림 없음). '
+      + '새 소식이면 등급을 긴급으로 올리세요(관리자) — 다음 수집(10분 안)에 구독자에게 나갑니다.">· ♻️ 재보도로 내림</span>';
+  }
   // 2차 확인(#268) — 1차 AI는 긴급, 두 번째 판정이 「타영역」으로 보아 보통으로 내렸다. 관리자가 긴급으로 올리면 구독자에게 나간다
   if (n.urgency_check_capped) {
     return '<span style="' + st + '" title="1차 AI는 긴급이었으나 2차 확인이 이동통신·통신정책 영역 밖으로 보아 보통으로 내렸습니다. '
