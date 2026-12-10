@@ -281,6 +281,36 @@ def _find_pdftotext():
     ):
         if cand and os.path.exists(cand):
             return cand
+    return _winget_poppler('pdftotext.exe')
+
+
+def _profile_local_appdata(path):
+    """'C:\\Users\\<이름>\\…' 아래 경로면 그 사용자의 AppData\\Local, 아니면 ''. (press_ingest 것 복제)"""
+    mm = re.match(r'^([A-Za-z]:\\Users\\[^\\]+)\\', path or '')
+    return (mm.group(1) + '\\AppData\\Local') if mm else ''
+
+
+def _winget_poppler(exe, roots=None):
+    """press_ingest._winget_poppler 복제(#248-보론5). WinGet으로 깐 Poppler는 사용자 폴더에만 깔리고
+    사용자 PATH에만 오른다 — 회사 PC 16:30 체인은 SYSTEM 계정이라 PATH로는 못 찾고, 그래서 이 PC가
+    분석한 국회 입법예고 법안은 전부 대비표 없이 「제안이유(API)」로만 분석됐다(2026-08-03~12-10, 예약 로그
+    `원문=` 69줄 전부). 현재 사용자의 LOCALAPPDATA와 저장소가 놓인 사용자 폴더를 본다 —
+    사용자 이름은 코드에 적지 않는다(#178). 세션 셸에서는 Git 동봉 pdftotext가 PATH에 잡혀 재현되지 않는다."""
+    try:
+        import glob
+        if roots is None:
+            roots = [os.environ.get('LOCALAPPDATA', ''),
+                     _profile_local_appdata(os.path.abspath(__file__))]
+        for root in roots:
+            if not root:
+                continue
+            hits = sorted(glob.glob(os.path.join(
+                root, 'Microsoft', 'WinGet', 'Packages', 'oschwartz10612.Poppler_*',
+                'poppler-*', 'Library', 'bin', exe)))
+            if hits:
+                return hits[-1]
+    except Exception:
+        pass
     return ''
 
 
@@ -955,9 +985,15 @@ def process_proposed(sb, ai_client, args, results):
         results['created'].append((name, stats, ai['urgency']))
 
 
-def analyze_assembly(client, bill_name, deadline, body, has_table):
+def analyze_assembly(client, bill_name, deadline, body, has_table, why=None):
     """국회 발의안 1콜 분석. has_table=True면 신·구조문대비표 기반 조문 분석,
-    False면 제안이유·주요내용 기반 총괄(articles 빈 배열)만."""
+    False면 제안이유·주요내용 기반 총괄(articles 빈 배열)만.
+
+    실패(None)하면 why(dict)에 까닭을 남긴다(#248-보론5): 'cut' = 출력 상한에 잘림,
+    'parse' = 답에 필요한 칸이 없음, 'error' = 호출 예외(일시 오류). 호출부가 'cut'·'parse'일 때만
+    제안이유 분석으로 되돌아간다 — 일시 오류는 되돌아가지 않고 다음 날 같은 원문으로 다시 시도된다."""
+    if why is None:
+        why = {}
     if has_table:
         prompt = (
             f'당신은 대한민국 전파·통신 법령 분석 전문가다.\n'
@@ -991,6 +1027,12 @@ def analyze_assembly(client, bill_name, deadline, body, has_table):
                 tool_choice={'type': 'tool', 'name': 'report_assembly_diff'},
                 messages=[{'role': 'user', 'content': prompt}],
             )
+            if getattr(resp, 'stop_reason', None) == 'max_tokens':
+                # 출력 상한에 잘린 답은 조문 목록이 중간에서 끊긴다 — 반쯤 온 목록을 저장하지 않고,
+                # 같은 입력으로 다시 부르지도 않는다(또 잘린다, 긴 대비표 한 건 ≈ $0.09)
+                why['reason'] = 'cut'
+                print('  ! 출력 상한(8,000 토큰)에 잘림 — 같은 입력으로 다시 부르지 않음')
+                return None
             block = next((b for b in resp.content if b.type == 'tool_use'), None)
             data = dict(block.input) if block else None
             if data and all(k in data for k in ('summary', 'impact', 'urgency')):
@@ -999,8 +1041,10 @@ def analyze_assembly(client, bill_name, deadline, body, has_table):
                 if not isinstance(data.get('articles'), list):
                     data['articles'] = []
                 return data
+            why['reason'] = 'parse'
             print(f'  ! AI 응답 파싱 실패(시도 {attempt})')
         except Exception as e:
+            why['reason'] = 'error'
             print(f'  ! AI 호출 실패(시도 {attempt}): {str(e)[:140]}')
     return None
 
@@ -1074,6 +1118,9 @@ def process_assembly(sb, ai_client, args, results):
                   ', '.join(str(x)[:26] for x in skipped_kb[:8]) +
                   (' …' if len(skipped_kb) > 8 else ''))
     print(f'=== 국회 입법예고(assembly) 후보 {len(active)}건 ===')
+    if not _PDFTOTEXT:
+        # 넉 달(2026-08~12) 동안 조용히 제안이유로만 분석하던 원인 — 로그에 한 줄은 남긴다(#248-보론5)
+        print('  [경고] pdftotext를 찾지 못함 — 의안 PDF(신·구조문대비표)를 못 읽고 제안이유로만 분석')
     for r in active:
         bill_no = str(r['bill_no'])
         bill_name = (r.get('bill_name') or '').strip()
@@ -1106,8 +1153,20 @@ def process_assembly(sb, ai_client, args, results):
                                    {'modified': 0, 'added': 0, 'deleted': 0},
                                    f'{mode} {len(body)}자'))
             continue
+        why = {}
         ai = analyze_assembly(ai_client, bill_name, r['_deadline'], body,
-                              has_table=(mode == '대비표'))
+                              has_table=(mode == '대비표'), why=why)
+        if ai is None and mode != '제안이유(API)' and why.get('reason') in ('cut', 'parse'):
+            # PDF(대비표·전문) 분석이 출력 상한에 잘리거나 답 꼴이 틀리면, PDF를 못 읽던 때와 같은
+            # 제안이유 분석으로 한 번 더(#248-보론5) — 긴 대비표 법안이 매일 실패만 하고 분석이 안 남는 일을
+            # 막는다. 호출 예외(일시 오류)는 되돌아가지 않는다: 저장하면 다음 날부터 건너뛰어
+            # 대비표 분석 기회를 잃는다.
+            fb = _fetch_bill_summary(bill_no)
+            if len(fb) >= 100:
+                print(f'  [되돌아감] {mode} 분석 실패({why.get("reason")}) → 제안이유(API) {len(fb):,}자로 다시')
+                body, mode = fb, '제안이유(API)'
+                ai = analyze_assembly(ai_client, bill_name, r['_deadline'], body,
+                                      has_table=False)
         if ai is None:
             results['failed'] += 1
             continue
