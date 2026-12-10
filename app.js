@@ -1958,6 +1958,7 @@ var lastPendingNotice = null;   // 답변 하단 배지용 [{law_name, enf_date}
 // 그래서 검색 확률을 올리는 대신 **인용 관계를 규칙으로 따라간다**.
 var lastAnnexSources = [];       // 답변 하단 '참조 별표' 배지용
 var lastAnnexIds = [];           // 실은 별표 조각 「법령명|별표 N|chunk_index」(덧붙이기 별표 칸은 앞에 +) — 회귀 하네스 annexIds 칸(장동선 판정 §4-7, rag.ts와 같은 꼴)
+var lastAnnexUnits = [];         // 1단계에서 실제로 실은 별표 열쇠 「문서명|번호」 — 덧붙이기 별표 칸이 같은 별표를 다시 고르지 않게 fetchAddOns(opts.baseAnnex)에 넘긴다(2026-12-08, rag.ts units와 같음)
 var ANNEX_MAX_UNITS  = RagCore.ANNEX_MAX_UNITS;    // 질문당 별표 개수 — rag_core.js
 var ANNEX_MAX_CHUNKS = RagCore.ANNEX_MAX_CHUNKS;   // 별표당 청크 — rag_core.js
 
@@ -1966,6 +1967,7 @@ var ANNEX_MAX_CHUNKS = RagCore.ANNEX_MAX_CHUNKS;   // 별표당 청크 — rag_c
 async function buildAnnexContext(chunks, question, askedP) {
   lastAnnexSources = [];
   lastAnnexIds = [];
+  lastAnnexUnits = [];
   var asked = [];
   try { asked = (askedP ? await askedP : []) || []; } catch (e) { asked = []; }
   chunks = chunks || [];
@@ -1974,40 +1976,19 @@ async function buildAnnexContext(chunks, question, askedP) {
     // 1) 검색된 '조문' 청크에서 별표 인용을 뽑는다. 별표·별지 청크 자신은 제외(자기 참조 방지).
     //    「다른 법령」 별표 N 형태는 건너뛴다 — 같은 문서의 같은 번호 별표를 붙이면
     //    엉뚱한 표가 들어간다(전체 인용 978건 중 90건이 타 법령 인용).
-    var wanted = [], seen = {};
-    asked.forEach(function(w) {                   // 질문이 지목한 별표(#335) — 첫 자리
-      var key = w.doc_name + '|' + w.no;
-      if (seen[key]) return;
-      seen[key] = 1;
-      wanted.push({ doc_name: w.doc_name, no: w.no, from: '질문', asked: true });
-    });
-    var reCite = /(「[^」]{2,40}」[^\n]{0,20}?)?별표\s*제?\s*(\d+(?:의\d+)?)/g;
-    chunks.forEach(function(c) {
-      if (/^(별표|별지)/.test(c.article_no || '')) return;
-      if (yakIsDoc(c.doc_name)) return;           // 약관 게이트 ⓓ(#312-보론) — 약관 별표는 미등록이라 두 칸을 빈 채로 먹는다(rag_core annexWanted와 같은 규칙)
-      var m; reCite.lastIndex = 0;
-      while ((m = reCite.exec(String(c.content || '')))) {
-        if (m[1]) continue;                       // 타 법령 인용 — 건너뜀
-        var key = c.doc_name + '|' + m[2];
-        if (seen[key]) continue;
-        seen[key] = 1;
-        wanted.push({ doc_name: c.doc_name, no: m[2], from: c.article_no || '' });
-      }
-    });
-    // 인용이 없어도 그냥 끝내면 안 된다 — 아래 2)의 '표 머리 보충'이 필요한 경우가
-    // 바로 이 경우다(별표 조각만 검색되고 조문은 안 잡힌 질문). 실측에서 놓칠 뻔했다.
-    wanted = wanted.slice(0, ANNEX_MAX_UNITS);    // chunks가 순위순이라 앞쪽이 상위 조문
+    //    고르는 규칙은 rag_core.js fetchAnnexUnits 한 곳(2026-12-08 — 종전엔 이 파일과 rag.ts가 같은 고리를 따로 돌았다): 질문이 지목한 별표(#335)
+    //    첫 자리 → 조문 인용(annexWanted: 약관 문서 ⓓ·급이 다른 「영 [별표N]」 건너뜀) 순으로, **조각이 있는 것만** ANNEX_MAX_UNITS개.
+    //    종전엔 앞 두 개를 자른 뒤 조회해, 조각 없는 별표(고시 제4조의 「영 [별표19]」 — 그 고시엔 별표 1·2뿐)가 두 칸을 빈 채로 차지했다.
+    //    인용이 없어도 그냥 끝내면 안 된다 — 아래 2)의 '표 머리 보충'이 필요한 경우가 바로 이 경우다(별표 조각만 검색되고 조문은 안 잡힌 질문).
+    //    첫 청크는 무조건(표의 열 이름이 여기에만 있다), 나머지는 질문 키워드 적중 수 → 질문 유사도 → 번호 순(pickAnnexChunks) —
+    //    「별표 N과 같다」 통째(ANNEX_OPTS.whole)는 꺼 둠. rag.ts와 동일 유지.
+    var units = await RagCore.fetchAnnexUnits(chunks, asked, function(d, no) { return fetchAnnexUnit(d, '별표 ' + no + '(', question); }, question);
 
     var blocks = [];
-    for (var i = 0; i < wanted.length; i++) {
-      var w = wanted[i];
-      var all = await fetchAnnexUnit(w.doc_name, '별표 ' + w.no + '(', question);
-      if (!all.length) continue;
-
-      // 첫 청크는 무조건 넣는다 — 표의 열 이름이 여기에만 있어서,
-      // 가운데 청크만 넣으면 '1만원 │― │―'처럼 무슨 숫자인지 알 수 없다.
-      // 나머지는 질문 키워드 적중 수 → 질문 유사도(annex_chunks_semantic) → 번호 순(장동선 판정 §4-7) — 규칙은 rag_core.js pickAnnexChunks 한 곳.
-      var picked = RagCore.pickAnnexChunks(all, question);
+    for (var i = 0; i < units.length; i++) {
+      var w = units[i];
+      var all = w.all, picked = w.picked;
+      lastAnnexUnits.push(w.doc_name + '|' + w.no);
 
       var title = (all[0].article_no || ('별표 ' + w.no));
       var omitted = all.length - picked.length;
@@ -3338,7 +3319,8 @@ async function buildAdvisoryContext(userText) {
       { delegations: function(f, k) { return fetchDelegations(f, k).then(function(r) { delegRowsSeen = delegRowsSeen.concat(r); return r; }); }, familyDocs: fetchFamilyDocs, familyArticle: fetchFamilyArticle, docArticles: fetchDocArticles,
         annexRows: function(d, no) { return fetchAnnexRows(d, no, userText); }, addendaRows: fetchAddendaRows,
         citers: fetchCitingChunks },   // 집행 조문 칸(#337) — 역참조 발췌와 같은 조회
-      { question: userText })
+      // baseAnnex(2026-12-08) = 별표 동반 2칸에 실제로 실린 별표 — 덧붙이기 별표 칸이 그 별표를 다시 고르지 않게. annexP는 아래에서 만들어지므로 함수로 넘긴다(rag.ts와 같음)
+      { question: userText, baseAnnex: function() { return annexP.then(function() { return lastAnnexUnits.slice(); }); } })
       .then(function(r) { addMs = Math.round(performance.now() - addT0); return r; })
     : Promise.resolve(addOnsEmpty))
     .catch(function(e) { console.warn('위임·같은 고시 덧붙이기 실패(건너뜀):', e); addMs = Math.round(performance.now() - addT0); addErr = String(e && e.message || e); return addOnsEmpty; });

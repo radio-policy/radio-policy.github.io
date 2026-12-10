@@ -283,53 +283,33 @@ interface AnnexRow { chunk_index: number; article_no?: string; content?: string 
 // askedP(#335) = 질문이 지목한 별표 [{doc_name, no}](RagCore.fetchNamedAnnexes) — 있으면 상한 ANNEX_MAX_UNITS 안에서 조문 인용보다 먼저, 근거 조문이 없어도 싣는다.
 // 별표를 적지 않은 질문은 빈 배열이라 종전과 바이트 같다. app.js buildAnnexContext와 동일 유지.
 async function buildAnnexContext(sb: SupabaseClient, chunks: Chunk[], question: string, qEmbP?: Promise<number[] | null>, meta?: SearchMeta,
-  askedP?: Promise<{ doc_name: string; no: string }[]>): Promise<{ text: string; sources: string[]; ids: string[] }> {
+  askedP?: Promise<{ doc_name: string; no: string }[]>): Promise<{ text: string; sources: string[]; ids: string[]; units: string[] }> {
   const sources: string[] = [];
+  // 1단계에서 실제로 실은 별표 열쇠 「문서명|번호」 — 덧붙이기 별표 칸이 같은 별표를 다시 고르지 않게 fetchAddOns(opts.baseAnnex)에 넘긴다(2026-12-08)
+  const loaded: string[] = [];
   // 실은 별표 조각 「법령명|별표 N|chunk_index」 — 회귀 하네스 annexIds 칸(별표 이름만으로는 머리 조각만 들어와도 같아 보인다, 장동선 판정 §4-7)
   const ids: string[] = [];
   const asked = (askedP ? await askedP.catch(() => []) : []) || [];
   chunks = chunks || [];
-  if (!chunks.length && !asked.length) return { text: '', sources, ids };
+  if (!chunks.length && !asked.length) return { text: '', sources, ids, units: loaded };
   try {
     // 1) 검색된 '조문' 청크에서 별표 인용을 뽑는다. 별표·별지 청크 자신은 제외(자기 참조 방지).
     //    「다른 법령」 별표 N 형태는 건너뛴다 — 같은 문서의 같은 번호 별표를 붙이면
     //    엉뚱한 표가 들어간다(전체 인용 978건 중 90건이 타 법령 인용).
-    const wanted: Array<{ doc_name: string; no: string; asked?: boolean }> = [];
-    const seen = new Set<string>();
-    for (const w of asked) {                      // 질문이 지목한 별표(#335) — 첫 자리
-      const key = w.doc_name + '|' + w.no;
-      if (seen.has(key)) continue;
-      seen.add(key);
-      wanted.push({ doc_name: w.doc_name, no: w.no, asked: true });
-    }
-    const reCite = /(「[^」]{2,40}」[^\n]{0,20}?)?별표\s*제?\s*(\d+(?:의\d+)?)/g;
-    for (const c of chunks) {
-      if (/^(별표|별지)/.test(c.article_no || '')) continue;
-      if (RagCore.isYakDoc(c.doc_name)) continue;   // 약관 게이트 ⓓ(#312-보론) — 약관 별표는 미등록이라 두 칸을 빈 채로 먹는다(rag_core annexWanted와 같은 규칙)
-      reCite.lastIndex = 0;
-      let m: RegExpExecArray | null;
-      while ((m = reCite.exec(String(c.content || '')))) {
-        if (m[1]) continue;                       // 타 법령 인용 — 건너뜀
-        const key = c.doc_name + '|' + m[2];
-        if (seen.has(key)) continue;
-        seen.add(key);
-        wanted.push({ doc_name: c.doc_name, no: m[2] });
-      }
-    }
-    // 인용이 없어도 그냥 끝내면 안 된다 — 아래 2)의 '표 머리 보충'이 필요한 경우가
-    // 바로 이 경우다(별표 조각만 검색되고 조문은 안 잡힌 질문).
-    const units = wanted.slice(0, ANNEX_MAX_UNITS);   // chunks가 순위순이라 앞쪽이 상위 조문
-
-    const embP = units.length ? (qEmbP || getQueryEmbedding(question)) : undefined;
+    //    고르는 규칙은 rag_core.js fetchAnnexUnits 한 곳(2026-12-08 — 종전엔 이 파일과 app.js가 같은 고리를 따로 돌았다): 질문이 지목한 별표(#335)
+    //    첫 자리 → 조문 인용(annexWanted: 약관 문서 ⓓ·급이 다른 「영 [별표N]」 건너뜀) 순으로, **조각이 있는 것만** ANNEX_MAX_UNITS개.
+    //    종전엔 앞 두 개를 자른 뒤 조회해, 조각 없는 별표(고시 제4조의 「영 [별표19]」 — 그 고시엔 별표 1·2뿐)가 두 칸을 빈 채로 차지했다.
+    //    인용이 없어도 그냥 끝내면 안 된다 — 아래 2)의 '표 머리 보충'이 필요한 경우가 바로 이 경우다(별표 조각만 검색되고 조문은 안 잡힌 질문).
+    //    첫 청크는 무조건, 나머지는 질문 키워드 적중 수 → 질문 유사도 → 번호 순(pickAnnexChunks) — 「별표 N과 같다」 통째(ANNEX_OPTS.whole)는 꺼 둠.
+    let embP: Promise<number[] | null> | undefined;
+    const units = (await RagCore.fetchAnnexUnits(chunks, asked, (d: string, no: string) => {
+      if (!embP) embP = qEmbP || getQueryEmbedding(question);   // 조회할 별표가 있을 때만(종전과 같음)
+      return fetchAnnexUnit(sb, d, '별표 ' + no + '(', embP, meta);
+    }, question)) as Array<{ doc_name: string; no: string; asked: boolean; all: AnnexRow[]; picked: AnnexRow[]; whole: boolean }>;
     const blocks: string[] = [];
     for (const w of units) {
-      const all = (await fetchAnnexUnit(sb, w.doc_name, '별표 ' + w.no + '(', embP, meta)) as unknown as AnnexRow[];
-      if (!all.length) continue;
-
-      // 첫 청크는 무조건 넣는다 — 표의 열 이름이 여기에만 있어서,
-      // 가운데 청크만 넣으면 '1만원 │― │―'처럼 무슨 숫자인지 알 수 없다.
-      // 나머지는 질문 키워드 적중 수 → 질문 유사도(annex_chunks_semantic) → 번호 순(장동선 판정 §4-7) — 규칙은 rag_core.js pickAnnexChunks 한 곳.
-      const picked: AnnexRow[] = RagCore.pickAnnexChunks(all, question);
+      const all = w.all, picked = w.picked;
+      loaded.push(w.doc_name + '|' + w.no);
 
       const title = all[0].article_no || ('별표 ' + w.no);
       const omitted = all.length - picked.length;
@@ -378,7 +358,7 @@ async function buildAnnexContext(sb: SupabaseClient, chunks: Chunk[], question: 
         + headBlocks.join('\n\n'));
     }
 
-    if (!blocks.length) return { text: '', sources: [], ids: [] };
+    if (!blocks.length) return { text: '', sources: [], ids: [], units: loaded };
     return {
       text: '\n\n---\n\n[인용 조문이 가리키는 별표 원문]\n'
         + '위 조문이 "별표 N에 따른다"고 한 그 별표를 함께 싣습니다. **금액·기준·요율은 조문이 아니라 이 별표가 정본**이므로 여기서 인용하세요. '
@@ -386,10 +366,11 @@ async function buildAnnexContext(sb: SupabaseClient, chunks: Chunk[], question: 
         + blocks.join('\n\n---\n\n'),
       sources,
       ids,
+      units: loaded,
     };
   } catch (e) {
     console.warn('별표 동반 인출 실패(건너뜀):', e);
-    return { text: '', sources: [], ids: [] };
+    return { text: '', sources: [], ids: [], units: [] };
   }
 }
 
@@ -1666,7 +1647,9 @@ export async function buildAdvisoryContext(sb: SupabaseClient, question: string)
     annexRows: (d: string, no: string) => fetchAnnexRows(sb, d, no, qEmbP, meta),
     addendaRows: (docs: string[]) => fetchAddendaRows(sb, docs),   // L8 경과조치(#290) — 질문에 시점·전환 낱말이 있을 때만 불린다
     citers: (d: string, k: string) => fetchCitingChunks(sb, d, k),   // 집행 조문 칸(#337) — 자문 경로만(/law에는 넘기지 않는다, D7)
-  }, { question }).then((r: AddOns) => { addMs = Math.round(performance.now() - addT0); return r; })
+  // baseAnnex(2026-12-08) = 별표 동반 2칸에 실제로 실린 별표(아래 annexP의 units) — 덧붙이기 별표 칸이 그 별표를 다시 고르지 않게. annexP는 아래에서
+  // 만들어지므로 함수로 넘긴다(fetchAddOns가 이 함수를 부르는 것은 이 동기 구간이 끝난 뒤라 그때는 annexP가 있다 — 실패하면 종전 어림). app.js와 동일 유지.
+  }, { question, baseAnnex: () => annexP.then((a) => a.units) }).then((r: AddOns) => { addMs = Math.round(performance.now() - addT0); return r; })
     .catch((e: unknown) => { console.warn('위임·같은 고시 덧붙이기 실패(건너뜀):', e); addMs = Math.round(performance.now() - addT0); addErr = String((e as Error)?.message || e); return EMPTY_ADDONS; });
 
   // 별표 동반 인출(#90) — 조문이 「별표 N에 따른다」고 넘긴 그 표를 함께 싣는다.

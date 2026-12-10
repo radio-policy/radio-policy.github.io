@@ -524,6 +524,18 @@
   // 별표 동반 인출(#90): 질문당 별표 개수 / 별표당 청크 (별표 하나가 최대 812청크라 상한 필수)
   const ANNEX_MAX_UNITS = 2;
   const ANNEX_MAX_CHUNKS = 6;
+  // 별표 싣기 보완(2026-12-08, 사내 인계 「자문 별표 싣기 결함 2건」 — 기록 local_docs/별표싣기_결함_261208/결과_261208.md)
+  //  A(결함 수정, 켬): 「무선종사자 자격·정원 배치기준 고시」 제4조의 「영 [별표19]」·「영 [별표22]」(전파법 시행령의 별표)가 그 고시의 별표 19·22로
+  //    읽혀 별표 동반 2칸을 차지했고, 그 고시엔 별표 1·2뿐이라 조각이 없어 별표가 하나도 안 실렸다(같은 근거에서 그 조만 빼면 시행령 별표 18·19가 실림).
+  //    · skipEmpty  — 조각이 있는 별표만 센 뒤 상한(ANNEX_MAX_UNITS)을 건다. 조회해 보는 후보는 maxTries개까지(빈 별표 하나에 DB 왕복 2번).
+  //                   덧붙이기 별표 칸(fetchAddOns)도 첫 후보가 비면 다음 후보를 본다(addonTries).
+  //    · gradeGuard — 「별표」 바로 앞 낱말이 법·영·시행령·시행규칙이고 그 급이 조문이 든 문서의 급(법률/대통령령/부령·총리령/그 밖)과 다르면
+  //                   자기 문서의 별표로 읽지 않는다(annexOtherGrade — 약관 별표 ⓓ와 같은 종류의 건너뛰기). 그 별표를 상위 법령에서 찾아 싣지는 않는다.
+  //  B(꺼 둠 — 운영자 결정 전, 지침 「별표당 6청크」 상한을 푸는 일): whole — 근거 조문이 「별표 N과 같다」(내용 전부를 별표에 넘긴 조 — 전파법 시행령
+  //    제115조 「…종사범위는 별표 17과 같다」)이고 그 별표가 wholeMaxChunks조각·wholeMaxChars자 이하면 6조각으로 줄이지 않고 전부 싣는다. 질문당
+  //    wholeMaxUnits개, 별표 동반 2칸에서만(덧붙이기 별표 칸은 12,000자 예산 안이라 그대로 6조각).
+  //  ⚠️ 사내판이 1:1로 옮긴다 — 값·규칙을 바꾸기 전에 사내판에 알린다. 끄기: skipEmpty·gradeGuard를 false로(종전 바이트) + 캐시 번호 + telegram-webhook 재배포.
+  const ANNEX_OPTS = { skipEmpty: true, maxTries: 6, addonTries: 3, gradeGuard: true, whole: false, wholeMaxChunks: 20, wholeMaxChars: 16000, wholeMaxUnits: 1 };
   // 국회 발언 희소어 상한 — assembly_speeches 약 1,100건 기준(≈4%)
   const ASM_RARE_MAX = 40;
 
@@ -1264,14 +1276,17 @@
   // 조문이 「별표 N에 따른다」고 가리킨 같은 문서의 별표 — 별표 동반(#90, 각 파일의 buildAnnexContext 1단계)과 같은 규칙: 별표·별지 조각은
   // 빼고, 「다른 법령」 별표 N은 건너뛰고, 문서|번호 첫 자리만. 반환 [{doc_name, no}] 입력 순.
   // 사업자 이용약관(#312-보론 ⓓ)의 인용은 건너뛴다 — 약관 별표는 미등록이라 칸만 먹는다(각 파일 buildAnnexContext와 같은 규칙).
+  // 급이 다른 법령 낱말 바로 뒤의 별표(ANNEX_OPTS.gradeGuard, 2026-12-08)는 건너뛴다 — 고시의 「영 [별표19]」는 시행령의 별표다(annexOtherGrade).
   function annexWanted(chunks) {
     const out = [], seen = {};
     (chunks || []).forEach(function (c) {
       if (!c || /^(별표|별지)/.test(c.article_no || '') || isYakDoc(c.doc_name)) return;
       const re = new RegExp(ANNEX_IN_TEXT_RE.source, 'g');
+      const text = String(c.content || '');
       let m;
-      while ((m = re.exec(String(c.content || '')))) {
+      while ((m = re.exec(text))) {
         if (m[1]) continue;
+        if (ANNEX_OPTS.gradeGuard && annexOtherGrade(text, m.index, c.doc_name)) continue;
         const k = c.doc_name + '|' + m[2];
         if (seen[k]) continue;
         seen[k] = 1;
@@ -1279,6 +1294,74 @@
       }
     });
     return out;
+  }
+  // 문서의 급 — 문서명 종류 괄호로(lawRank와 같은 판별): 법률 '법' / 대통령령 '영' / 부령·총리령 '규칙' / 그 밖(고시·훈령·예규·공고·약관) ''
+  function docGrade(docName) { const r = lawRank(docName); return r === 4 ? '법' : r === 3 ? '영' : r === 2 ? '규칙' : ''; }
+  // 「별표」(text의 idx 자리) 바로 앞 낱말이 법·영·규칙·시행령·시행규칙이고 그 급이 문서의 급과 다른가 — 「영 [별표19]」(고시 안)·「법 별표 1」(시행령 안)·
+  // 「전파법 시행령 별표 3」(고시 안, 낫표 없이)·「규칙 별표 1의 유지보수…」(고시 안 — 상위 법령 시행규칙의 별표). 「법」·「영」·「규칙」은 홀로 선 낱말일
+  // 때만(「방법 별표」·「운영 [별표 2]」·「무선설비규칙 별표 1」은 아니다). 「규칙」은 사내 꼴(12-08)을 받았다: 문서 이름이 「…규칙」으로 끝나면(고시인
+  // 무선설비규칙의 「이 규칙 별표 1」) 자기 별표다 — 이 이름 예외는 「규칙」에만 둔다(이름이 「…시험방법」·「…운영」처럼 「법」·「영」으로 끝나는 고시가 있다).
+  // 급이 같으면(시행령 안의 「이 영 별표 3」·시행규칙 안의 「이 규칙 별표 2」) 종전대로 자기 별표로 읽는다. 종류 괄호가 없는 문서(보도자료·회의록)는
+  // 「그 밖」 급이라 건너뛴다(그런 문서엔 별표 조각이 없다 — 12-08 실DB). 룩비하인드는 쓰지 않는다(옛 Safari) — 앞 12자를 잘라 끝에 맞춘다.
+  const ANNEX_GRADE_WORD_RE = /(?:(?:^|[^가-힣A-Za-z0-9])(법|영|규칙)|(시행령|시행규칙))\s*[\[(〔<]?\s*$/;
+  function annexOtherGrade(text, idx, docName) {
+    const m = ANNEX_GRADE_WORD_RE.exec(String(text || '').slice(Math.max(0, idx - 12), idx));
+    if (!m) return false;
+    const w = m[1] || m[2];
+    if (w === '규칙' && /규칙$/.test(String(docName || '').split('(')[0].trim())) return false;
+    return (w === '법' ? '법' : (w === '시행규칙' || w === '규칙') ? '규칙' : '영') !== docGrade(docName);
+  }
+  // 「별표 N과 같다」 — 내용 전부를 그 별표에 넘긴 조문이 가리킨 별표의 열쇠 「문서명|번호」 집합(ANNEX_OPTS.whole의 대상). 거르는 규칙은 annexWanted와 같다.
+  const ANNEX_SAME_TAIL_RE = /^\s*[\])〕>]?\s*[과와]\s*같다/;
+  function annexSameRefs(chunks) {
+    const out = {};
+    (chunks || []).forEach(function (c) {
+      if (!c || /^(별표|별지)/.test(c.article_no || '') || isYakDoc(c.doc_name)) return;
+      const re = new RegExp(ANNEX_IN_TEXT_RE.source, 'g');
+      const text = String(c.content || '');
+      let m;
+      while ((m = re.exec(text))) {
+        if (m[1]) continue;
+        if (ANNEX_OPTS.gradeGuard && annexOtherGrade(text, m.index, c.doc_name)) continue;
+        if (ANNEX_SAME_TAIL_RE.test(text.slice(m.index + m[0].length, m.index + m[0].length + 12))) out[c.doc_name + '|' + m[2]] = 1;
+      }
+    });
+    return out;
+  }
+  // 별표 동반 2칸에 실을 별표 고르기 — 두 파일의 buildAnnexContext 1단계가 같이 쓴다(2026-12-08, 종전엔 각 파일이 같은 고리를 따로 돌았다).
+  // 순서: 질문이 지목한 별표(asked, #335) → 근거 조문의 별표 인용(annexWanted — 근거가 순위순이라 앞쪽이 상위 조문). fetchRows(doc_name, no) = 그 별표의
+  // 조각 전부(각 파일 fetchAnnexUnit). skipEmpty면 조각이 있는 것만 ANNEX_MAX_UNITS개(조회는 maxTries개까지), 아니면 종전대로 앞 ANNEX_MAX_UNITS개만
+  // 조회해 빈 것은 버린다. 조회는 종전처럼 차례로 — 앞 두 별표가 다 있으면 종전과 같은 호출·같은 순서다.
+  // 반환 [{ doc_name, no, asked, all(조각 전부, 문서 순), picked(실을 조각), whole(통째로 실었나) }]
+  async function fetchAnnexUnits(chunks, asked, fetchRows, question) {
+    const wanted = [], seen = {};
+    (asked || []).forEach(function (w) {
+      const k = w.doc_name + '|' + w.no;
+      if (seen[k]) return;
+      seen[k] = 1;
+      wanted.push({ doc_name: w.doc_name, no: w.no, asked: true });
+    });
+    annexWanted(chunks).forEach(function (w) {
+      const k = w.doc_name + '|' + w.no;
+      if (seen[k]) return;
+      seen[k] = 1;
+      wanted.push({ doc_name: w.doc_name, no: w.no, asked: false });
+    });
+    const same = ANNEX_OPTS.whole ? annexSameRefs(chunks) : {};
+    const cands = ANNEX_OPTS.skipEmpty ? wanted.slice(0, Math.max(ANNEX_MAX_UNITS, ANNEX_OPTS.maxTries)) : wanted.slice(0, ANNEX_MAX_UNITS);
+    const units = [];
+    let wholeUsed = 0;
+    for (const w of cands) {
+      if (units.length >= ANNEX_MAX_UNITS) break;
+      const all = ((await fetchRows(w.doc_name, w.no)) || []).slice().sort(function (a, b) { return (a.chunk_index || 0) - (b.chunk_index || 0); });
+      if (!all.length) continue;
+      const chars = all.reduce(function (a, c) { return a + String(c.content || '').length; }, 0);
+      const whole = !!(ANNEX_OPTS.whole && !w.asked && same[w.doc_name + '|' + w.no] && wholeUsed < ANNEX_OPTS.wholeMaxUnits
+        && all.length > ANNEX_MAX_CHUNKS && all.length <= ANNEX_OPTS.wholeMaxChunks && chars <= ANNEX_OPTS.wholeMaxChars);
+      if (whole) wholeUsed++;
+      units.push({ doc_name: w.doc_name, no: w.no, asked: w.asked, all: all, picked: whole ? all : pickAnnexChunks(all, question), whole: whole });
+    }
+    return units;
   }
   // 별표 조각 고르기 — 별표 동반(#90, 각 파일의 buildAnnexContext 1단계)과 덧붙이기 별표 칸(annexBlock)이 같이 쓴다(장동선 판정 §4-7, 2026-10-15).
   // 첫 조각(열 이름)은 무조건, 나머지는 질문 키워드(extractKeywords 5개) 적중 수 ↓ → 질문 임베딩 유사도 ↓ → chunk_index ↑ 로 ANNEX_MAX_CHUNKS-1개,
@@ -2059,8 +2142,13 @@
     // 고르기 전 후보(조회해 둔 조문 전부)의 첫 별표를 미리 받아 두고, 실제로 고른 조문의 첫 별표가 그것과 다를 때만 다시 받는다.
     const useAnnex = ADDON_OPTS.annex && opts.annex !== false && !!fetchers.annexRows;
     // 종전 2칸 입력(각 파일 buildAnnexContext — RAG → 정밀검색)과 같은 순서. 갈래 칸(#339)은 그 입력에 안 넣으므로 여기서도 안 센다
-    const baseAnnex = new Set(annexWanted(rag.concat(extra)).slice(0, ANNEX_MAX_UNITS).map(function (w) { return w.doc_name + '|' + w.no; }));
-    const firstAnnex = function (list) { return annexWanted(list).filter(function (w) { return !baseAnnex.has(w.doc_name + '|' + w.no); })[0] || null; };
+    // opts.baseAnnex(2026-12-08) = 종전 2칸에 **실제로 실린** 별표 열쇠 「문서명|번호」 목록(또는 그 약속·그것을 돌려주는 함수 — 각 파일 buildAnnexContext의 units). 주면 별표 칸을
+    // 채울 때 그것으로 바꾼다: 종전 2칸이 조각 없는 별표를 건너뛰게 되어(ANNEX_OPTS.skipEmpty) 「인용 앞 두 개」 어림과 실제가 달라질 수 있고, 질문이 지목한
+    // 별표(#335)는 어림에 처음부터 없었다. 안 주면(/law·사내 이식 전) 종전 어림 그대로. skipEmpty를 끄면 줘도 안 쓴다 — 끔 = 종전과 글자까지 같게
+    // (종전 2칸이 빈 별표를 그대로 차지하는 동안은 「앞 두 개」 어림이 그 허상 별표를 이 칸에서도 빼 주어 오히려 맞다).
+    let baseAnnex = new Set(annexWanted(rag.concat(extra)).slice(0, ANNEX_MAX_UNITS).map(function (w) { return w.doc_name + '|' + w.no; }));
+    const annexCands = function (list) { return annexWanted(list).filter(function (w) { return !baseAnnex.has(w.doc_name + '|' + w.no); }); };
+    const firstAnnex = function (list) { return annexCands(list)[0] || null; };
     const loadAnnex = function (w) {
       return soft(function () { return fetchers.annexRows(w.doc_name, w.no); }).then(function (rs) { return annexBlock(w.doc_name, w.no, rs, opts.question); });
     };
@@ -2083,10 +2171,21 @@
         });
         neighbor.sort(function (a, b) { return cmpArt(a.key, b.key); });
       } else if (step === 'annex' && useAnnex) {
-        const w = firstAnnex(spill.concat(dPick.down).concat(dPick.up).concat(xref));
-        if (!w) continue;
-        const blk = guess && w.doc_name === guess.doc_name && w.no === guess.no ? await guessP : await loadAnnex(w);
-        if (blk && fits(blk.text.length + 20)) annex = blk;
+        if (opts.baseAnnex && ANNEX_OPTS.skipEmpty) {
+          // 목록·약속·그것을 돌려주는 함수(호출 파일이 별표 동반을 덧붙이기보다 뒤에 시작해도 되게) — 실패하면 종전 어림 그대로
+          const real = await Promise.resolve().then(function () { return typeof opts.baseAnnex === 'function' ? opts.baseAnnex() : opts.baseAnnex; })
+            .then(function (r) { return Array.isArray(r) ? r : null; }, function () { return null; });
+          if (real) baseAnnex = new Set(real);
+        }
+        // 첫 후보의 조각이 없으면(문서에 그 번호 별표가 없음) 다음 후보를 본다(ANNEX_OPTS.skipEmpty, addonTries개까지) — 종전엔 첫 후보만 보고 칸을 비웠다.
+        // 조각은 있는데 예산에 안 들어가면 종전대로 거기서 끝(다음 후보로 넘어가지 않는다).
+        const cands = annexCands(spill.concat(dPick.down).concat(dPick.up).concat(xref)).slice(0, ANNEX_OPTS.skipEmpty ? Math.max(1, ANNEX_OPTS.addonTries) : 1);
+        for (const w of cands) {
+          const blk = guess && w.doc_name === guess.doc_name && w.no === guess.no ? await guessP : await loadAnnex(w);
+          if (!blk) continue;
+          if (fits(blk.text.length + 20)) annex = blk;
+          break;
+        }
       }
     }
     const deleg = dPick.down.concat(dPick.up);
@@ -3336,6 +3435,7 @@
     // 자문 빠뜨림 2차(#283-보론2) — 형제 순서·공통 인용·덧붙인 조문의 별표 1칸
     XREF_OPTS: XREF_OPTS, pickXrefs: pickXrefs, xrefTargets: xrefTargets,
     annexWanted: annexWanted, annexBlock: annexBlock, pickAnnexChunks: pickAnnexChunks, docDate: docDate,
+    ANNEX_OPTS: ANNEX_OPTS, docGrade: docGrade, annexOtherGrade: annexOtherGrade, annexSameRefs: annexSameRefs, fetchAnnexUnits: fetchAnnexUnits,   // 별표 싣기 보완(2026-12-08)
     // L8 경과조치 따라가기(#290)
     ADDENDUM_TRIGGER_RE: ADDENDUM_TRIGGER_RE, ADDENDUM_OPTS: ADDENDUM_OPTS, ADDENDUM_TITLE_RE: ADDENDUM_TITLE_RE,
     ADDENDUM_GENERIC_RE: ADDENDUM_GENERIC_RE, addendumKeywords: addendumKeywords, addendumForeign: addendumForeign,   // #290-보론 D2·D4
