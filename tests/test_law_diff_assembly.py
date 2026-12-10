@@ -140,7 +140,9 @@ class TestAnalyzeAssembly(unittest.TestCase):
         out = L.analyze_assembly(cl, '전파법 일부개정법률안', '20991231', '대비표 본문', True)   # why 없이도 호출 가능
         self.assertEqual(out['articles'][0]['article_no'], '24조')
         kw = cl.calls[0]
-        self.assertEqual((kw['model'], kw['max_tokens'], kw['thinking']), (L.MODEL, 8000, {'type': 'disabled'}))
+        self.assertEqual((kw['model'], kw['max_tokens'], kw['thinking']), (L.MODEL, 16000, {'type': 'disabled'}))
+        self.assertEqual(L.ASSEMBLY_MAX_TOKENS, 16000)   # 운영자 결정(12-10). 비스트리밍이라 SDK가 약 21,000 넘는 값을 막는다
+        self.assertLessEqual(60 * 60 * L.ASSEMBLY_MAX_TOKENS / 128_000, 600)
         self.assertIn('[신·구조문대비표]\n대비표 본문', kw['messages'][0]['content'])
 
 

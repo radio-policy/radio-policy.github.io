@@ -985,6 +985,13 @@ def process_proposed(sb, ai_client, args, results):
         results['created'].append((name, stats, ai['urgency']))
 
 
+# 국회 발의안 분석의 출력 상한(#248-보론5, 2026-12-10 운영자 결정 8,000 → 16,000). 대비표 분석의 출력은
+# 긴 표일수록 글자당 약 0.9 토큰(실측: 3,075자 → 4,094 · 4,391자 → 4,815)이라 8,000이면 약 7,500자를 넘는
+# 대비표가 잘렸다. 16,000이면 약 16,000자까지 — 그 위(입력 상한 2만 자 근처)는 잘리고 제안이유로 되돌아간다.
+# 비스트리밍 호출이라 SDK가 약 21,000을 넘는 값을 막는다(10분 어림) — 더 올리려면 스트리밍으로 바꿔야 한다.
+ASSEMBLY_MAX_TOKENS = 16000
+
+
 def analyze_assembly(client, bill_name, deadline, body, has_table, why=None):
     """국회 발의안 1콜 분석. has_table=True면 신·구조문대비표 기반 조문 분석,
     False면 제안이유·주요내용 기반 총괄(articles 빈 배열)만.
@@ -1021,7 +1028,7 @@ def analyze_assembly(client, bill_name, deadline, body, has_table, why=None):
         try:
             resp = client.messages.create(
                 model=MODEL,
-                max_tokens=8000,
+                max_tokens=ASSEMBLY_MAX_TOKENS,
                 thinking={'type': 'disabled'},
                 tools=[ASSEMBLY_TOOL],
                 tool_choice={'type': 'tool', 'name': 'report_assembly_diff'},
@@ -1029,9 +1036,9 @@ def analyze_assembly(client, bill_name, deadline, body, has_table, why=None):
             )
             if getattr(resp, 'stop_reason', None) == 'max_tokens':
                 # 출력 상한에 잘린 답은 조문 목록이 중간에서 끊긴다 — 반쯤 온 목록을 저장하지 않고,
-                # 같은 입력으로 다시 부르지도 않는다(또 잘린다, 긴 대비표 한 건 ≈ $0.09)
+                # 같은 입력으로 다시 부르지도 않는다(또 잘린다, 상한까지 쓴 한 건 ≈ $0.2)
                 why['reason'] = 'cut'
-                print('  ! 출력 상한(8,000 토큰)에 잘림 — 같은 입력으로 다시 부르지 않음')
+                print(f'  ! 출력 상한({ASSEMBLY_MAX_TOKENS:,} 토큰)에 잘림 — 같은 입력으로 다시 부르지 않음')
                 return None
             block = next((b for b in resp.content if b.type == 'tool_use'), None)
             data = dict(block.input) if block else None
