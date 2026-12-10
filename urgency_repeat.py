@@ -37,7 +37,10 @@ LOWERED_BY = 'repeat'              # news_feed.urgency_lowered_by 새 값(urgenc
 
 
 def parse_switch(value) -> dict:
-    """app_config 값(json 글 또는 dict) → {'lower', 'judge'}. 모르는 꼴·모르는 값은 그 칸만 off(다른 칸은 읽은 대로)."""
+    """app_config 값(json 글 또는 dict) → {'lower', 'judge'}. 모르는 꼴·모르는 값은 그 칸만 off(다른 칸은 읽은 대로).
+    **judge 'on'은 lower 'on'일 때만**(재검토 F2, 2026-12-11) — 아니면 'shadow'로 낮추고 한 줄 남긴다. lower가 꺼진 채 R2·M이
+    기사를 묻으면 그 기사는 긴급으로 남아 화면에서 「긴급으로 올리기」가 안 되고(같은 값은 저장하지 않는다), 복원 조회와 사슬
+    끊기는 lower on일 때만 재보도 내림을 본다 — 운영자 봇의 「긴급으로 올리면 다음 수집에 나갑니다」가 거짓이 된다."""
     out = dict(SWITCH_OFF)
     try:
         v = json.loads(value) if isinstance(value, str) else value
@@ -49,6 +52,9 @@ def parse_switch(value) -> dict:
         out['lower'] = v['lower']
     if v.get('judge') in JUDGE_VALUES:
         out['judge'] = v['judge']
+    if out['judge'] == 'on' and out['lower'] != 'on':
+        out['judge'] = 'shadow'
+        print('[재보도] 스위치 judge on은 lower on일 때만 — lower가 꺼져 있어 이번 실행은 shadow(기록만)로 낮춤')
     return out
 
 

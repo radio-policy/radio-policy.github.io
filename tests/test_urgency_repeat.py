@@ -86,7 +86,9 @@ class _Patched(unittest.TestCase):
     MODE = None
 
     def setUp(self):
-        ps = [mock.patch.object(crawler, '_REPEAT_MODE', [dict(self.MODE) if self.MODE else None]),
+        self.tg = []                 # 시험 중 운영자 봇으로 나가려던 글 — 실제 발송은 어떤 시험에서도 하지 않는다(F6 줄 포함)
+        ps = [mock.patch.object(crawler.notify, 'send_telegram', lambda t, **k: self.tg.append(t) or False),
+              mock.patch.object(crawler, '_REPEAT_MODE', [dict(self.MODE) if self.MODE else None]),
               mock.patch.object(crawler, '_REPEAT_RESULTS', []),
               mock.patch.object(crawler, '_REPEAT_FAILS', [0]),
               mock.patch.object(crawler, '_REPEAT_COLS_OK', [True]),
@@ -118,9 +120,26 @@ class TestSwitch(_Patched):
         self.assertEqual(f({'lower': 'on', 'judge': 'shadow'}), {'lower': 'on', 'judge': 'shadow'})
         self.assertEqual(f('{"lower": "on", "judge": "on"}'), {'lower': 'on', 'judge': 'on'})
         self.assertEqual(f({'lower': 'shadow', 'judge': 'yes'}), OFF, '모르는 값은 그 칸 off')
-        self.assertEqual(f({'lower': True, 'judge': 'on'}), {'lower': 'off', 'judge': 'on'}, '다른 칸은 읽은 대로')
+        self.assertEqual(f({'lower': True, 'judge': 'shadow'}), {'lower': 'off', 'judge': 'shadow'}, '다른 칸은 읽은 대로')
         for bad in (None, '', 'on', '[1]', '{', 3, ['on']):
             self.assertEqual(f(bad), OFF, repr(bad))
+
+    def test_judge_on_needs_lower_on(self):
+        """F2 — judge on은 lower on일 때만. lower가 꺼진 채 R2·M이 묻은 기사는 긴급으로 남아 「긴급으로 올리기」(복원 길)가 없다."""
+        for v in ({'lower': 'off', 'judge': 'on'}, {'judge': 'on'}, '{"judge": "on"}', {'lower': True, 'judge': 'on'}):
+            got, out = _quiet(UR.parse_switch, v)
+            self.assertEqual(got, {'lower': 'off', 'judge': 'shadow'}, repr(v))
+            self.assertEqual(out.count('\n'), 1, '낮췄다는 한 줄')
+            self.assertIn('lower on일 때만', out)
+        for v in ({'lower': 'on', 'judge': 'on'}, {'lower': 'off', 'judge': 'shadow'}, {'lower': 'on', 'judge': 'off'}, {}):
+            got, out = _quiet(UR.parse_switch, v)
+            self.assertEqual((got, out), (dict(OFF, **v), ''), repr(v))
+        # 수집기가 읽는 길(load_switch → parse_switch)에서도 같다 — 스위치 행이 그 조합이어도 그 실행은 그림자
+        db = MemDb({'app_config': [{'key': 'urgency_repeat', 'value': '{"lower": "off", "judge": "on"}'}]})
+        with mock.patch.object(crawler, 'sb', db):
+            got, out = _quiet(crawler.load_urgency_repeat_mode)
+        self.assertEqual((got, crawler._repeat_mode()), ({'lower': 'off', 'judge': 'shadow'},) * 2)
+        self.assertEqual(crawler._repeat_extra_cols(), '', '그림자는 받는 단위 조회를 바꾸지 않는다')
 
     def test_load(self):
         self.assertEqual(UR.load_switch(MemDb({'app_config': []})), OFF, '행 없음 = off')
@@ -462,6 +481,23 @@ class TestCoreHooks(unittest.TestCase):
         self.assertEqual(len(reps3), 1)
         self.assertTrue(any('만남 묶기 실패' in x for x in lines), '갈고리가 죽으면 묶지 않고 진행')
 
+    def test_meet_rep_stays_representative_in_run_grouping(self):
+        """F4 — 만남 대표는 실행 안 묶음의 맨 앞이다. 낱말을 나누는 다른 기사와 묶여도 대표로 남아야 사슬 밖에 있고, 다음 실행의
+        대표 조회에 잡혀 같은 만남의 후속 기사가 묶인다(뒤에 붙이면 [실행내묶음]으로 묻혀 같은 만남이 다시 나갔다)."""
+        m = _item('m', 'SK텔레콤 대표 과기정통부 장관 간담회 개최')
+        o = _item('o', 'SK텔레콤 대표 과기정통부 장관 간담회 개최 배경 분석')
+        base, sup0, _, _ = self._core([dict(o), dict(m)])
+        self.assertEqual(([r['title'] for r in base], [s['article_title'] for s in sup0]), ([o['title']], [m['title']]),
+                         '갈고리가 없으면 종전대로 앞선 기사가 대표')
+
+        def meet(items):
+            return {id(it): ('rep', None) for it in items if it['url'] == m['url']}
+        reps, sup, _, _ = self._core([dict(o), dict(m)], repeat={'meet': meet})
+        self.assertEqual([r['title'] for r in reps], [m['title']], '만남 대표가 묶음의 대표로 남는다')
+        self.assertEqual([(s['article_title'], s['matched_title'], s['shared_keywords']) for s in sup],
+                         [(o['title'], m['title'], '[실행내묶음]')])
+        self.assertNotIn(m['title'], {s['article_title'] for s in sup}, '대표는 억제 사슬에 들어가지 않는다')
+
     def test_kw_skip_keeps_meet_rep_out_of_keyword_pool_only(self):
         it = _item('a', 'SK텔레콤 대표 과기정통부 장관 간담회 뒤 요금 인하 발표')
         pr = [('SK텔레콤 대표 과기정통부 장관 간담회 개최', 1)]
@@ -568,12 +604,15 @@ class TestCommonWrapper(_Patched):
         self.assertEqual(len(reps2), 1, '끔: 종전대로 사슬 끝(A, 30시간)의 나이로 — ①-2로 넘겨 대조 뒤 알림')
 
     # ── R2 ──
-    def _r2(self, judge_mode, verdicts, queue=True, fail=(), items=None, extra_news=()):
-        self.mode(judge=judge_mode)
+    def _r2(self, judge_mode, verdicts, queue=True, fail=(), items=None, extra_news=(), queued=()):
+        # judge on은 lower on과 함께만 정상 조합이다(F2) — 켠 흐름의 시험은 그 조합으로 돈다. 그림자는 lower 꺼진 채(가장 이른 단계)
+        self.mode(judge=judge_mode, lower='on' if judge_mode == 'on' else 'off')
         tb = self._tables()
         tb['news_feed'] += [dict(r) for r in extra_news]
         if queue:
             tb['subscriber_queue'] = [{'id': 1, 'topic': 'urgent', 'news_url': A['url'], 'created_at': A['created_at']}]
+        tb['subscriber_queue'] = list(tb['subscriber_queue']) + [
+            {'id': 100 + k, 'topic': 'urgent', 'news_url': u, 'created_at': _ago(1)} for k, u in enumerate(queued)]
         db = MemDb(tb, fail=fail)
         calls = []
 
@@ -638,18 +677,47 @@ class TestCommonWrapper(_Patched):
         self.assertEqual((len(reps), rows, crawler._REPEAT_RESULTS), (4, [], []), '실패 = 알림, 기록도 남기지 않는다')
 
     def test_no_key_or_no_judge_text_means_meet_only(self):
-        self.mode(judge='on')
-        db = MemDb(self._tables())
-        with mock.patch.object(crawler, 'ANTHROPIC_API_KEY', ''):
+        self.mode(judge='on', lower='on')
+        db = MemDb(dict(self._tables(), app_config=[]))
+        with mock.patch.object(crawler, 'ANTHROPIC_API_KEY', ''), mock.patch.object(crawler, 'sb', db):
             hooks = crawler._repeat_hooks('on', [], {}, True, set())
         self.assertEqual(set(hooks), {'meet'})
+        self.assertEqual((db.log, self.tg), ([], []), '키가 없는 것은 판정 글 문제가 아니다 — 운영자 줄 없음')
         with mock.patch.object(UR, 'judge_text', lambda: None), mock.patch.object(crawler, 'sb', db):
             hooks, out = _quiet(crawler._repeat_hooks, 'on', [], {}, True, set())
         self.assertEqual(set(hooks), {'meet'})
         self.assertIn('판정 글이 없거나 지문이 잠금과 다름', out)
 
+    def test_missing_judge_text_tells_operator_once_a_day(self):
+        """F6 — judge가 꺼져 있지 않은데 판정 글을 못 읽으면 운영자 봇 하루 한 번(그림자 기간의 「기록 0건」을 「후보 0건」으로
+        읽지 않게). 표시는 app_config에 날짜만, 보낸 뒤에만."""
+        db = MemDb(dict(self._tables(), app_config=[]))
+        sent = []
+        today = datetime.now(KST).strftime('%Y-%m-%d')
+        with mock.patch.object(UR, 'judge_text', lambda: None), mock.patch.object(crawler, 'sb', db), \
+                mock.patch.object(crawler, 'TELEGRAM_CHAT_ID', 'op'), \
+                mock.patch.object(crawler.notify, 'send_telegram', lambda t, **k: sent.append((t, k.get('chat_id'))) or True):
+            for mode in ('shadow', 'on', 'shadow'):
+                _quiet(crawler._repeat_hooks, mode, [], {}, True, set())
+        self.assertEqual(len(sent), 1, '같은 날 두 번 보내지 않는다')
+        self.assertIn('판정 글을 못 읽음', sent[0][0])
+        self.assertIn('judge=shadow', sent[0][0])
+        self.assertEqual(sent[0][1], 'op')
+        self.assertEqual(db.rows('app_config', key=crawler.REPEAT_NOTEXT_MARK)[0]['value'], today, '표시에는 날짜만')
+        # 발송이 실패하면 표시하지 않는다 → 다음 실행이 다시 보낸다
+        db2 = MemDb(dict(self._tables(), app_config=[]))
+        with mock.patch.object(UR, 'judge_text', lambda: None), mock.patch.object(crawler, 'sb', db2):
+            _quiet(crawler._repeat_hooks, 'shadow', [], {}, True, set())
+        self.assertEqual(len(self.tg), 1)
+        self.assertEqual(db2.rows('app_config', key=crawler.REPEAT_NOTEXT_MARK), [])
+        # 판정 글이 있으면 조회도 발송도 없다
+        db3 = MemDb(dict(self._tables(), app_config=[]))
+        with mock.patch.object(UR, 'judge_text', lambda: '판정 글'), mock.patch.object(crawler, 'sb', db3):
+            hooks, _ = _quiet(crawler._repeat_hooks, 'shadow', [], {}, True, set())
+        self.assertEqual((set(hooks), db3.log), ({'meet', 'judge'}, []))
+
     def test_fail_open_marks_results_not_applied(self):
-        self.mode(judge='on')
+        self.mode(judge='on', lower='on')
         crawler._REPEAT_RESULTS.append({'url': 'u', 'title': 't', 'verdict': 'repeat', 'of_title': 'x', 'applied': True})
         db = MemDb(self._tables(), fail={('news_feed', 'select')})
         reps, out = self.suppress(db, [_item('e', self.E)])
@@ -667,7 +735,7 @@ class TestCommonWrapper(_Patched):
         items = [self._meet_item('m1', 'SK텔레콤 대표, 과기정통부 장관 만나 6G 논의', content='과기정통부 장관 간담회'),
                  self._meet_item('m2', 'SK텔레콤 대표 공정거래위원장 면담', content='공정거래위원회 위원장과 면담'),
                  self._meet_item('m3', '공정위원장 만난 SK텔레콤 대표', content='')]
-        reps, rows, calls, db, _ = self._r2('on', {}, items=items, extra_news=[rep])
+        reps, rows, calls, db, _ = self._r2('on', {}, items=items, extra_news=[rep], queued=[rep['url']])
         self.assertEqual(reps, ['SK텔레콤 대표 공정거래위원장 면담'], '같은 만남은 묶고, 기관이 다른 새 만남은 대표 하나(본문 있는 기사)')
         self.assertEqual({(r['article_title'], r['matched_title'], r['shared_keywords']) for r in rows},
                          {('SK텔레콤 대표, 과기정통부 장관 만나 6G 논의', 'SK텔레콤 대표 과기정통부 장관 간담회', '[만남]'),
@@ -680,18 +748,53 @@ class TestCommonWrapper(_Patched):
     def test_meet_window_and_shadow(self):
         old = _nf('m0', 'SK텔레콤 대표 과기정통부 장관 간담회', 80, urgency_v2_basis=crawler.URGENCY_V2_MEET, urgency_grader='v2')
         it = [self._meet_item('m1', 'SK텔레콤 대표 과기정통부 장관 간담회 뒷이야기')]
-        reps, rows, _, _, _ = self._r2('on', {}, items=it, extra_news=[old])
+        reps, rows, _, _, _ = self._r2('on', {}, items=it, extra_news=[old], queued=[old['url']])
         self.assertEqual((len(reps), rows), (1, []), '대표가 72시간 창을 넘으면 새 대표로 나간다')
         self.assertEqual([(r['verdict'], r['of_title'], r['applied']) for r in crawler._REPEAT_RESULTS], [('meet', '', True)])
         crawler._REPEAT_RESULTS.clear()                   # 운영에서는 실행마다 load_urgency_repeat_mode가 비운다
         reps, rows, _, _, _ = self._r2('shadow', {},items=[self._meet_item('m1', 'SK텔레콤 대표 과기정통부 장관 간담회 후속')],
-                                       extra_news=[dict(old, created_at=_ago(5))])
+                                       extra_news=[dict(old, created_at=_ago(5))], queued=[old['url']])
         self.assertEqual([(r['article_title'], r['matched_title']) for r in rows],
                          [('SK텔레콤 대표 과기정통부 장관 간담회 후속', 'SK텔레콤 대표 과기정통부 장관 간담회')])
         self.assertFalse(rows[0]['shared_keywords'].startswith('['), '그림자는 종전 흐름(낱말 억제) 그대로')
         self.assertEqual(reps, [])
         self.assertEqual([(r['verdict'], r['applied']) for r in crawler._REPEAT_RESULTS], [('meet', False)])
         self.assertFalse(any(r['shared_keywords'].startswith('[만남]') for r in rows))
+
+    def test_meet_rep_must_be_v2_and_actually_queued(self):
+        """F3 — 살아 있는 대표는 「v2가 판정해 실제 알림 대상이 된(공통 긴급 큐에 실린) 기사」뿐. 근거 칸만 만남인 행(판정기 그림자
+        기간의 v1 행 · 발행 24시간 초과 등으로 알림에 못 오른 행)에 묶이면 그 만남이 한 번도 안 나간다."""
+        title = 'SK텔레콤 대표 과기정통부 장관 간담회'
+        new = 'SK텔레콤 대표, 과기정통부 장관 만나 6G 논의'
+
+        def run(rep_kw, queued):
+            crawler._REPEAT_RESULTS.clear()
+            rep = _nf('m0', title, 5, urgency_v2_basis=crawler.URGENCY_V2_MEET, content='과학기술정보통신부 장관과 만났다', **rep_kw)
+            reps, rows, _, db, _ = self._r2('on', {}, items=[self._meet_item('m1', new, content='과기정통부 장관 간담회')],
+                                            extra_news=[rep], queued=queued)
+            return reps, [(r['matched_title'], r['shared_keywords']) for r in rows], db
+
+        reps, rows, db = run({'urgency_grader': 'v2'}, ['https://n/m0'])
+        self.assertEqual((reps, rows), ([], [(title, '[만남]')]), '기준: v2 판정 + 큐에 실린 대표에는 묶는다')
+        q = [e for e in db.calls('news_feed', 'select') if ('eq', 'urgency_v2_basis', crawler.URGENCY_V2_MEET, False) in e['filters']]
+        self.assertTrue(q and all(('eq', 'urgency_grader', 'v2', False) in e['filters'] for e in q), '대표 조회에 판정기 v2 조건')
+        self.assertTrue(any(('eq', 'topic', 'urgent', False) in e['filters'] and any(f[1] == 'news_url' for f in e['filters'])
+                            for e in db.calls('subscriber_queue', 'select')), '공통 긴급 큐로 실제 알림 대상이었는지 확인')
+        for why, kw, queued in (('큐에 없던 기사(알림 대상이 된 적 없음)', {'urgency_grader': 'v2'}, []),
+                                ('판정기 그림자 기간의 v1 행(근거 칸만 채워짐)', {'urgency_grader': 'v1'}, ['https://n/m0']),
+                                ('판정기 칸이 빈 옛 행', {}, ['https://n/m0'])):
+            reps, rows, _ = run(kw, queued)
+            self.assertEqual((reps, rows), ([new], []), why + ' — 대표가 아니다 → 새 기사가 대표로 나간다')
+        # 운영자가 대표의 등급을 내려도 대표로 남는다(Q9 — 그 만남은 끝). 등급으로는 거르지 않는다
+        reps, rows, _ = run({'urgency_grader': 'v2', 'urgency': '보통'}, ['https://n/m0'])
+        self.assertEqual((reps, rows), ([], [(title, '[만남]')]))
+        # 큐 조회가 실패하면 묶지 않는다(알림이 나가는 쪽)
+        crawler._REPEAT_RESULTS.clear()
+        rep = _nf('m0', title, 5, urgency_v2_basis=crawler.URGENCY_V2_MEET, urgency_grader='v2')
+        reps, rows, _, _, out = self._r2('on', {}, items=[self._meet_item('m1', new)], extra_news=[rep],
+                                         queued=['https://n/m0'], fail={'subscriber_queue'})
+        self.assertEqual(reps, [new])
+        self.assertIn('만남 묶기 실패', out)
 
     def test_only_v2_meet_basis_counts(self):
         self.assertTrue(crawler._is_meet_item({'urgency_grader': 'v2', 'urgency_v2_basis': crawler.URGENCY_V2_MEET}))
@@ -806,6 +909,30 @@ class TestLowering(_Patched):
         self._lower(db)
         n2, out2 = self._lower(db)
         self.assertEqual((n2, out2), (0, ''), '다시 불러도 더 내릴 것이 없다(실패분만 다음 실행이 다시)')
+
+    def test_raised_again_after_lowering_is_never_lowered_again(self):
+        """F1 — 한 번 내린 기사를 누가 다시 긴급으로 올리면 다시 내리지 않는다. 화면은 등급만 고치고 urgency_lowered_by는 그대로
+        둔다(app.js setNewsImportance). 「사람 수정 행」이 없어도 — 학습 기록이 실패했거나, 기록 없이 올렸거나(SQL·뉴스 수정 창),
+        기록 insert 직전에 이 함수가 도는 경우 — 복원 길이 조용히 되돌려지지 않아야 한다."""
+        db = self._db()
+        self._lower(db)
+        for nid in ('id-k', 'id-s'):
+            row = db.rows('news_feed', id=nid)[0]
+            row.update({'urgency': '긴급', 'importance': '긴급'})        # 올림 — 내림 표시는 남고, 사람 수정 행은 없다
+            self.assertEqual(row['urgency_lowered_by'], 'repeat')
+        self.assertFalse([f for f in db.tables['importance_feedback'] if f['news_id'] in ('id-k', 'id-s')])
+        n_log = len(db.log)
+        n, out = self._lower(db)
+        self.assertEqual((n, out), (0, ''), '다음 실행(몇 번을 돌아도)에도 긴급으로 남는다')
+        self.assertEqual({r['id']: r['urgency'] for r in db.tables['news_feed'] if r['id'] in ('id-k', 'id-s')},
+                         {'id-k': '긴급', 'id-s': '긴급'})
+        self.assertFalse([e for e in db.log[n_log:] if e['op'] == 'update' and 'urgency' in (e['rows'] or {})])
+        # 조회·UPDATE 둘 다 「기계가 내린 적 없는 행」 조건을 건다(조회와 쓰기 사이에 내려간 행도 덮지 않는다)
+        cond = ('is', 'urgency_lowered_by', 'null', False)
+        sel = [e for e in db.calls('news_feed', 'select') if ('eq', 'urgency', '긴급', False) in e['filters']]
+        upd = [e for e in db.calls('news_feed', 'update') if 'urgency' in e['rows']]
+        self.assertTrue(sel and upd)
+        self.assertTrue(all(cond in e['filters'] for e in sel + upd))
 
     def test_human_lookup_failure_lowers_nothing(self):
         db = self._db(fail={'importance_feedback'})
@@ -937,23 +1064,41 @@ class TestUnits(TA._AudBase):
         self.assertEqual(crawler._common_repeat_map(res),
                          {'u1': ('bound', 'X', '[새소식아님] 같은 발표'), 'u2': ('rep', None), 'u3': ('bound', 'M', '[만남]')})
 
-    def test_unit_follows_common_judge_result_when_on(self):
-        """R2 켬 — 자기 계산을 하는 단위도 공통이 재보도로 본 기사는 보내지 않는다(공통 결과 먼저 적용, §3-2.8)."""
+    def _judge_on(self, team_rows):
+        """R2 켬(lower on과 함께 — F2) + 공통이 e1을 a0의 재보도로 판정. 팀 2는 s1을 팀 규칙으로 올려 자기 계산을 한다."""
         a0 = TA._nf('a0', A['title'], 3)
         items = [TA._item('s1', '위성 주파수 공급 계획 확정', urgency='보통'), TA._item('e1', TestCommonWrapper.E, urgency='긴급')]
-        rows = [{'news_id': 'id-s1', 'team_id': 2, 'urgency': '긴급', 'source': 'rule', 'rule_id': 't2_up'}]
+        rows = [{'news_id': 'id-s1', 'team_id': 2, 'urgency': '긴급', 'source': 'rule', 'rule_id': 't2_up'}] + list(team_rows)
 
         def fake_judge(article, cands, api_key, arm=None, timeout=None):
             return {'ok': True, 'verdict': 'repeat', 'same_as': 0, 'what': '같은 의결'}
         q = [{'id': 1, 'topic': 'urgent', 'news_url': a0['url'], 'created_at': a0['created_at'], 'audience': None, 'level': None}]
-        with mock.patch.object(TA, 'FakeDb', MemDb), mock.patch.object(crawler, '_REPEAT_MODE', [{'lower': 'off', 'judge': 'on'}]), \
+        with mock.patch.object(TA, 'FakeDb', MemDb), mock.patch.object(crawler, '_REPEAT_MODE', [{'lower': 'on', 'judge': 'on'}]), \
                 mock.patch.object(crawler, '_REPEAT_RESULTS', []), mock.patch.object(crawler, '_REPEAT_FAILS', [0]), \
                 mock.patch.object(UR, 'judge_new', fake_judge), mock.patch.object(UR, 'judge_text', lambda: '판정 글'):
-            n, reps, out = self.collect(items, [TA._sub(2)], prior=[a0], team_rows=rows, extra={'subscriber_queue': q})
-        self.assertEqual(reps, [], '공통: 재보도로 내림')
+            n, reps, out = self.collect(items, [TA._sub(2)], prior=[a0], team_rows=rows,
+                                        extra={'subscriber_queue': q, 'importance_feedback': []})
         got = {r['article_title']: (r['outcome'], r.get('matched_title'), r.get('shared_keywords')) for r in self.alog('t:2', '긴급')}
+        return reps, got, [r['news_url'] for r in self.queue('t:2', '긴급')], out
+
+    def test_unit_follows_common_judge_result_when_on(self):
+        """R2 켬 — 자기 계산을 하는 단위도 공통이 재보도로 본 기사는 보내지 않는다(공통 결과 먼저 적용, §3-2.8). 견준 기사 a0가
+        그 단위의 비교군에 있다(= 그 단위도 a0를 받았다)."""
+        reps, got, queue, out = self._judge_on([])
+        self.assertEqual(reps, [], '공통: 재보도로 내림')
+        self.assertIn('(계산)', out)
         self.assertEqual(got[TestCommonWrapper.E], ('suppressed', A['title'], '[새소식아님] 같은 의결'))
-        self.assertEqual([r['news_url'] for r in self.queue('t:2', '긴급')], ['https://n/s1'])
+        self.assertEqual(queue, ['https://n/s1'])
+
+    def test_unit_does_not_follow_common_repeat_when_it_never_got_the_compared_article(self):
+        """F5 — 견준 기사 a0가 그 단위에서는 긴급이 아니었다(팀의 사람 수정 — a0는 그 단위에 나간 적이 없다). 「공통이 이미 알렸다」가
+        그 단위에는 성립하지 않으므로 공통 재보도 결과를 따르지 않고 그 단위의 ①·①-2에 맡긴다(#252) → 그 단위에는 e1이 나간다."""
+        reps, got, queue, out = self._judge_on(
+            [{'news_id': 'id-a0', 'team_id': 2, 'urgency': '보통', 'source': 'human', 'rule_id': None}])
+        self.assertEqual(reps, [], '공통은 그대로 재보도로 내림')
+        self.assertIn('(계산)', out)
+        self.assertEqual(got[TestCommonWrapper.E][0], 'sent', '그 단위에는 사건을 통째로 잃지 않게 e1이 나간다')
+        self.assertEqual(sorted(queue), ['https://n/e1', 'https://n/s1'])
 
 
 # ── 읽는 곳(브리핑·소급 도구·이슈 제안·대시보드) ─────────────────────────────────────────────────

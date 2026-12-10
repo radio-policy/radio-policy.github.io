@@ -5370,8 +5370,10 @@ def _suppress_core(items: list, prior: list, prior_at: dict, sup_chain: dict, gr
                 say(f'[긴급 억제] 새 소식 판정으로 재보도 {n_rep}건 — 알림 없음')
             passed, passed_kw = kept, kept_kw
     if meet_reps:                    # 만남 대표는 판정을 건너뛰고 여기서 합류한다(실행 내 묶음에는 다른 기사처럼 들어간다)
-        passed = passed + meet_reps
-        passed_kw = passed_kw + [extract_keywords(it.get('title') or '') for it in meet_reps]
+        # **맨 앞에** 둔다(재검토 F4, 2026-12-11) — 묶음은 앞선 기사가 대표다(cluster_star·의미 묶기 모두). 뒤에 붙이면 낱말 3개를
+        # 나누는 다른 기사에 만남 대표가 [실행내묶음]으로 묻혀 사슬에 들어가고, 다음 실행의 대표 조회에서 빠져 같은 만남이 또 나간다.
+        passed = meet_reps + passed
+        passed_kw = [extract_keywords(it.get('title') or '') for it in meet_reps] + passed_kw
 
     # 같은 실행분 내 유사 기사 묶기 — 사건 첫날 첫 실행에 재보도 수십 건이
     # 한꺼번에 들어오면 한 통에 수십 줄이 되는 것을 대표 1건으로 줄인다
@@ -5535,6 +5537,7 @@ REPEAT_QUEUE_H = 72                       # R2 후보 = 공통 긴급 큐에 이
 REPEAT_EVENT_DAYS = 7                     # 사건 창 — 최근 72시간 안에 재보도가 묶인 대표는 대표부터 이 날수까지 후보
 REPEAT_ID_CHUNK = 50
 REPEAT_RESTORE_MARK = '[복원] 재보도 내림 되돌림'   # subscriber_alert_log — 재보도로 내린 기사를 관리자가 다시 올린 단위 행
+REPEAT_NOTEXT_MARK = 'urgency_repeat_notext_alerted'   # app_config — 「판정 글을 못 읽음」 운영자 줄을 보낸 날(F6, 날짜만)
 _REPEAT_OFF = {'lower': 'off', 'judge': 'off'}
 _REPEAT_MODE = [None]                     # 이번 프로세스의 스위치(main이 읽는다) — None = 안 읽음 = off
 _REPEAT_RESULTS: list = []                # 이번 실행의 R2·M 판정 [{'url','title','verdict','of_title','of_url','what','applied'}]
@@ -5600,7 +5603,8 @@ def save_repeat_lowering() -> int:
         기사인 [리마인드]는 빼고)의 기사 중 지금 urgency '긴급'이고 공통 importance_feedback 행(사람 수정)이 없는 것.
         이번 실행분뿐 아니라 지난 실행에서 못 쓴 것도 다시 잡힌다(실패·「못 이음」 재시도).
       · 쓰기: urgency·importance = '보통', urgency_lowered_by = 'repeat' — UPDATE에 「지금 긴급」 조건을 넣어 그 사이 사람이 내린 것을
-        덮지 않는다. 판정기의 원래 등급·근거 칸(urgency_v2_grade·_basis·urgency_reason·urgency_check_*)은 건드리지 않는다.
+        덮지 않는다. 조회·UPDATE 둘 다 「기계가 내린 적 없는 행」(urgency_lowered_by is null)만 — 한 번 내렸다 다시 긴급이 된 기사는
+        다시 내리지 않는다(F1). 판정기의 원래 등급·근거 칸(urgency_v2_grade·_basis·urgency_reason·urgency_check_*)은 건드리지 않는다.
         사건 연결 칸(urgency_event_of)이 빈 기사는 대표를 제목으로 찾아 채운다(빈 칸만).
       · 사람 수정 조회가 실패하면 이번 실행은 내리지 않는다(다음 실행이 다시). 어떤 실패도 삼킨다 — 알림·등급 판정과 무관."""
     if _repeat_mode()['lower'] != 'on':
@@ -5621,9 +5625,13 @@ def save_repeat_lowering() -> int:
             return 0
         urls, rows = sorted(rep_of), []
         for i in range(0, len(urls), EVENT_LINK_CHUNK):
-            # 관리자가 다시 올린(복원) 기사는 다시 내리지 않는다 — 사람 수정 기록과 따로 한 겹 더(복원 시각이 있으면 제외)
+            # 관리자가 다시 올린(복원) 기사는 다시 내리지 않는다 — 사람 수정 기록과 따로 한 겹 더(복원 시각이 있으면 제외).
+            # **기계가 한 번도 내린 적 없는 행만**(urgency_lowered_by is null — 재검토 F1, 2026-12-11): 한 번 내렸다가 다시 긴급이 된
+            # 행은 누가 올린 것이다. 화면은 등급만 고치고 그 칸은 그대로 두며(app.js setNewsImportance), 학습 기록이 실패했거나
+            # 기록 없이 올린 경우(SQL·뉴스 수정 창)·기록 insert 직전에 이 함수가 도는 경우엔 「사람 수정 행」이 없어 다시 내려갔다.
             rows += sb.table('news_feed').select('id,url,title,urgency_event_of').in_('url', urls[i:i + EVENT_LINK_CHUNK]) \
-                .eq('urgency', '긴급').is_('origin', 'null').is_('urgency_check_restored_at', 'null').execute().data or []
+                .eq('urgency', '긴급').is_('origin', 'null').is_('urgency_check_restored_at', 'null') \
+                .is_('urgency_lowered_by', 'null').execute().data or []
         if not rows:
             return 0
         human = _repeat_human_ids([r.get('id') for r in rows])
@@ -5636,7 +5644,7 @@ def save_repeat_lowering() -> int:
             got = sb.table('news_feed').update({'urgency': '보통', 'importance': '보통',
                                                 'urgency_lowered_by': urgency_rules.LOWERED_REPEAT}) \
                 .in_('id', ids[i:i + REPEAT_ID_CHUNK]).eq('urgency', '긴급') \
-                .is_('urgency_check_restored_at', 'null').execute().data or []
+                .is_('urgency_check_restored_at', 'null').is_('urgency_lowered_by', 'null').execute().data or []
             n += len(got)
         # 사건 연결 칸이 빈 기사 — 대표를 제목으로 찾아 채운다(save_event_links가 못 이은 것의 재시도)
         need = [r for r in todo if not r.get('urgency_event_of') and rep_of.get(r.get('url'))]
@@ -5716,15 +5724,28 @@ def _is_meet_item(it: dict) -> bool:
 
 
 def _meet_reps(sup_chain: dict) -> list:
-    """살아 있는 만남 대표 [{'title','url','ag'}] — v2가 만남으로 판정했고 억제되지 않은(사슬 밖) 최근 기사 가운데, 대표가 저장된
+    """살아 있는 만남 대표 [{'title','url','ag'}] — v2가 만남으로 판정했고(판정기 v2 행만) 공통 긴급 큐에 실렸으며(= 실제 알림
+    대상이 됐다, F3) 억제되지 않은(사슬 밖) 최근 기사 가운데, 대표가 저장된
     시각과 그 대표에 묶인 마지막 「[만남]」 기록 시각 중 늦은 쪽이 MEET_WINDOW_H 안인 것(대표부터 최대 MEET_MAX_DAYS일).
     조회가 실패하면 예외 — 부르는 쪽이 묶지 않는다(설계 §3-3.7)."""
     import urgency_repeat
     now = datetime.now(timezone.utc)
     since = (now - timedelta(days=urgency_repeat.MEET_MAX_DAYS)).isoformat()
+    # 재검토 F3(2026-12-11) — 「v2가 판정해 실제 알림 대상이 된 기사」만 대표다. 근거 칸만 보면 판정기 그림자 기간의 v1 행(근거 칸만
+    # 채워짐)과 발행 24시간 초과로 알림에서 빠진 행도 대표가 돼, 첫 만남 기사가 「한 번도 나간 적 없는 대표」에 묶였다.
+    # ① 판정기 = v2 ② 공통 긴급 큐(subscriber_queue topic 'urgent' — 새 소식 판정 후보와 같은 정본)에 실린 기사.
+    # 등급으로는 거르지 않는다 — 운영자가 대표를 내려도 대표로 남는다(Q9: 그 만남은 끝).
     rows = sb.table('news_feed').select('id,title,url,created_at,content,screen_text') \
-        .eq('urgency_v2_basis', URGENCY_V2_MEET).gte('created_at', since).is_('origin', 'null') \
+        .eq('urgency_v2_basis', URGENCY_V2_MEET).eq('urgency_grader', 'v2').gte('created_at', since).is_('origin', 'null') \
         .order('created_at', desc=True).limit(100).execute().data or []
+    if rows:
+        urls, queued = sorted({r.get('url') for r in rows if r.get('url')}), set()
+        for i in range(0, len(urls), EVENT_LINK_CHUNK):
+            queued |= {q.get('news_url') for q in sb.table('subscriber_queue').select('news_url').eq('topic', 'urgent')
+                       .in_('news_url', urls[i:i + EVENT_LINK_CHUNK]).execute().data or []}
+        rows = [r for r in rows if r.get('url') in queued]
+    if not rows:
+        return []
     last = {}
     for r in sb.table('alert_suppress_log').select('matched_title,created_at').like('shared_keywords', REPEAT_MARK_MEET + '%') \
             .gte('created_at', since).limit(1000).execute().data or []:
@@ -5826,6 +5847,11 @@ def _repeat_hooks(mode: str, prior_rows: list, sup_chain: dict, chain_ok: bool, 
     if not urgency_repeat.judge_text():
         # 판정 글은 저장소 밖 파일(지문 잠금)이다 — Actions에는 없으므로 urgency_repeat.JUDGE_TEXT 상수로 옮기기 전에는 묻지 않는다
         print('[새 소식 판정] 판정 글이 없거나 지문이 잠금과 다름 — 이번 실행은 묻지 않고 알림(만남 묶기만)')
+        # 재검토 F6(2026-12-11) — 로그 한 줄뿐이면 그림자 기간의 「기록 0건」이 「재보도 후보 0건」으로 읽힌다. 운영자 봇 하루 한 번.
+        # 표시는 app_config에 날짜만(_once_a_day) — 스위치가 꺼져 있으면 이 함수 자체가 불리지 않는다(새 조회 0).
+        _once_a_day(REPEAT_NOTEXT_MARK,
+                    f'⚠️ 새 소식 판정(R2)이 묻지 못하고 있습니다 — 스위치 judge={mode}인데 판정 글을 못 읽음(파일 없음 또는 지문 불일치). '
+                    '재보도 판정 기록이 쌓이지 않습니다(알림은 종전대로 나갑니다). 판정 글을 urgency_repeat.JUDGE_TEXT 상수로 옮겼는지 확인하세요.')
         return hooks
     hooks['judge'] = judge
     return hooks
@@ -7962,6 +7988,13 @@ def _aud_compute(ctx: dict, aud: str, u: dict, ch: str, trip: list) -> dict:
     # (own 모드·매체 조건, #342)는 뺀다. 꺼져 있으면 인자 자체를 넘기지 않는다(종전 호출 그대로).
     _rk = {}
     crep = _aud_common_repeat(ctx, u, ch)
+    if crep:
+        # 재검토 F5(2026-12-11) — 공통의 「묶음」(재보도·같은 만남) 결과는 **그 단위가 견준 기사를 받았을 때만** 따른다: 견준 기사가
+        # 이 단위의 비교군(prior — 위에서 이미 계산, AI 0)이나 이번 후보에 있을 때. 팀의 사람 수정·set 규칙으로 견준 기사가 이
+        # 단위에서 긴급이 아니었으면 「공통이 이미 알렸다」가 이 단위에는 성립하지 않는다(#252 — 단위는 자기 비교군으로) →
+        # 그 기사는 이 단위의 ①·①-2에 맡긴다. own 모드·매체 조건 단위를 통째로 빼는 것(_no_common_copy)과 같은 원칙이다.
+        _have = {p.get('title') for p in prior if p.get('title')} | {it.get('title') for it in items if it.get('title')}
+        crep = {k: v for k, v in crep.items() if v[0] != 'bound' or v[1] in _have}
     if crep:
         _rk = {'repeat': {'meet': lambda its, c=crep: {id(x): c[x.get('url')] for x in its if x.get('url') in c},
                           'kw_skip': {w.get('title') for w in window
