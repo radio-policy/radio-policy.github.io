@@ -3819,6 +3819,52 @@ function renderMd(text) {
   return html;
 }
 
+// ── 자문 답 맨 위 「핵심 요약」 상자 (2026-12-10, 화면 전용 — 답 글·저장·마크다운 내보내기는 그대로) ──
+// 쓰는 곳: 끝난 답 말풍선 · 자문 이력 상세 · Word/PDF 내보내기. 흘러나오는 중간 글에는 쓰지 않는다 — 다음 소제목이 오기 전에는
+// 구역의 끝을 몰라 상자가 생겼다 사라진다. renderMd 안에 넣지 말 것(지식 베이스 문서·인물 요약도 그 함수로 그린다).
+// 규칙: 앞쪽 소제목 3개(제목 태그 또는 굵은 글씨뿐인 문단 — 굵은 문단이 가장 아래 급) 안에서 글자가 「핵심 요약」인 것을 찾아,
+// 다음 같은 급 이상 소제목이나 가로줄 앞까지 감싼다. 가로줄에서 끊는 까닭: 답이 도중에 끊기면 맨 끝에 가로줄 + ⚠️ 안내가 붙는다(callClaude).
+// 못 찾음·빈 구역·글자 2,000자 초과·블록으로 안 나뉨이면 받은 HTML을 그대로 돌려준다. 시험: node tests/adv_key_box.test.js
+const ADV_KEY_MAX = 2000;
+const ADV_KEY_HEADS = 3;
+const ADV_KEY_BLOCK_RE = /^(?:<hr>|<(h[3-6]|p|pre|ul|ol)(?: start="\d+")?>[\s\S]*?<\/\1>|<div class="md-table-wrap">[\s\S]*?<\/div>)/;   // renderMd가 만드는 맨 바깥 블록
+const ADV_KEY_BOLD_RE = /^<p>(?:\s*<strong>(?:(?!<\/?strong>)[\s\S])*<\/strong>)+\s*<\/p>$/;
+const ADV_KEY_TITLE_RE = /^(?:(?:\d+|[IVX]+|[Ⅰ-Ⅻ])\s*[.)]\s*)?핵심\s*요약$/;
+const ADV_KEY_WRAP = ['<div class="adv-key">', '</div>'];
+const ADV_KEY_WRAP_WORD = ['<table class="adv-key-t"><tr><td class="adv-key">', '</td></tr></table>'];   // Word는 div 바탕을 문단마다 따로 칠해 들쭉날쭉하다 — 한 칸 표로
+function advKeyText(html) {
+  return html.replace(/<[^>]+>/g, '').replace(/&(?:amp|lt|gt);/g, '·').trim();
+}
+function advKeyBox(html, wrap) {
+  const blocks = [];
+  for (let rest = html; rest; ) {
+    const m = rest.match(ADV_KEY_BLOCK_RE);
+    if (!m) return html;
+    blocks.push(m[0]);
+    rest = rest.slice(m[0].length);
+  }
+  const level = b => {   // 소제목 급(작을수록 높음) — 소제목이 아니면 0
+    const h = b.match(/^<h([3-6])>/);
+    return h ? +h[1] : ADV_KEY_BOLD_RE.test(b) ? 7 : 0;
+  };
+  let at = -1;
+  for (let i = 0, seen = 0; i < blocks.length && seen < ADV_KEY_HEADS; i++) {
+    if (!level(blocks[i])) continue;
+    seen++;
+    if (ADV_KEY_TITLE_RE.test(advKeyText(blocks[i]))) { at = i; break; }
+  }
+  if (at < 0) return html;
+  const lv = level(blocks[at]);
+  let end = at + 1;
+  while (end < blocks.length && blocks[end] !== '<hr>' && !(level(blocks[end]) && level(blocks[end]) <= lv)) end++;
+  const body = blocks.slice(at + 1, end).join('');
+  const len = advKeyText(body).length;
+  if (!len || len > ADV_KEY_MAX) return html;
+  return blocks.slice(0, at).join('') +
+    (wrap || ADV_KEY_WRAP)[0] + blocks[at].replace(/^<(h[3-6]|p)>/, '<$1 class="adv-key-h">') + body + (wrap || ADV_KEY_WRAP)[1] +
+    blocks.slice(end).join('');
+}
+
 function appendMsg(role, text) {
   const area = document.getElementById('chat-area');
   const div = document.createElement('div');
@@ -4098,10 +4144,12 @@ function _chatExportStyle() {
     'hr{border:none;border-top:1px solid #ddd;margin:14px 0}code{background:#f4f4f4;padding:1px 4px;border-radius:3px;font-size:12px}' +
     'pre{background:#f4f4f4;padding:10px 12px;border-radius:6px;overflow-x:auto;margin:8px 0}pre code{display:block;background:none;padding:0;white-space:pre;font-size:12px;line-height:1.5}' +
     'ul,ol{margin:6px 0 6px 4px;padding-left:20px}li{margin:2px 0}a{color:#1a56db}' +
+    '.adv-key{background:#EEEDFE;border:none;border-radius:8px;padding:8px 12px;margin:10px 0 14px;font-size:13px;-webkit-print-color-adjust:exact;print-color-adjust:exact}' +
+    '.adv-key-h{font-size:11px;font-weight:600;letter-spacing:0.04em;line-height:1.5;color:#534AB7;margin:0 0 4px;padding-left:8px;border-left:3px solid #534AB7}.adv-key>:last-child{margin-bottom:0}' +
     '</style>';
 }
 
-function _chatContentHtml() {
+function _chatContentHtml(keyWrap) {
   var d = _chatDetail || {};
   // 내보내기(PDF·Word)는 화면과 달리 6개 제한 없이 전부 남긴다 — 문서는 근거를 온전히 보존해야 함
   var xs = splitSources(d.sources);
@@ -4120,7 +4168,7 @@ function _chatContentHtml() {
     (xs.news.length ? '<p class="ex-src"><b>참조 뉴스:</b> ' + xs.news.map(function(s) { return chEsc(stripNewsPrefix(s)); }).join(', ') + '</p>' : '');
   return '<h1 class="ex-q">' + chEsc(d.question || '') + '</h1>' +
     '<p class="ex-meta">분류: ' + chEsc(d.category || '일반') + ' &nbsp;|&nbsp; ' + chDate(d.created_at) + '</p>' +
-    '<hr>' + renderMd(d.answer || '') + srcHtml;
+    '<hr>' + advKeyBox(renderMd(d.answer || ''), keyWrap) + srcHtml;
 }
 
 function exportChatMd() {
@@ -4162,7 +4210,7 @@ async function exportChatDocx() {
   try { await loadUploadLib('jszip'); }
   catch (e) { alert('Word 변환 라이브러리(JSZip)를 불러오지 못했습니다. 네트워크 상태를 확인한 뒤 다시 시도하세요.'); return; }
   var html = '<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:w="urn:schemas-microsoft-com:office:word" xmlns="http://www.w3.org/TR/REC-html40">' +
-    '<head><meta charset="utf-8">' + _chatExportStyle() + '</head><body>' + _chatContentHtml() + '</body></html>';
+    '<head><meta charset="utf-8">' + _chatExportStyle() + '</head><body>' + _chatContentHtml(ADV_KEY_WRAP_WORD) + '</body></html>';
   try {
     var zip = new JSZip();
     zip.file('[Content_Types].xml',
@@ -4260,7 +4308,7 @@ async function viewChatHistoryItem(id) {
       '<button class="btn" onclick="exportChatPdf()" title="PDF로 인쇄/저장 (전체 내용)" style="margin-bottom:12px;margin-left:8px"><i class="ti ti-download"></i>PDF</button>' +
       '<div style="font-size:13px;font-weight:600;color:var(--text-primary);line-height:1.5">' + chEsc(row.question) + '</div>' +
       '<div style="font-size:11px;color:var(--text-tertiary);margin:5px 0 12px"><span class="rag-tag">' + chEsc(row.category || '일반') + '</span>' + whoHtml + ' ' + chDate(row.created_at) + '</div>' +
-      '<div class="msg msg-ai" style="max-width:100%">' + renderMd(row.answer || '') + '</div>' + srcHtml;
+      '<div class="msg msg-ai" style="max-width:100%">' + advKeyBox(renderMd(row.answer || '')) + '</div>' + srcHtml;
     body.scrollTop = 0;
   } catch(e) {
     body.innerHTML = '<div style="color:var(--text-tertiary);font-size:12px">조회 실패: ' + chEsc(e.message) + '</div>';
@@ -4330,7 +4378,7 @@ async function sendChat() {
     const answer = await callClaude(text, onDelta, stopStage.set);
     if (!streamEl) { stopStage(); loader.remove(); streamEl = appendMsg('ai', ''); }
     const msgEl = streamEl;
-    msgEl.innerHTML = '<div class="msg-name">통신 정책 AI Agent</div>' + renderMd(answer);
+    msgEl.innerHTML = '<div class="msg-name">통신 정책 AI Agent</div>' + advKeyBox(renderMd(answer));
     chatArea.scrollTop = chatArea.scrollHeight;
 
     // 출처 표기 두 갈래 (2026-08-03 "참고가 전부 법령" 사고):
