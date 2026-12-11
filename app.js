@@ -1964,7 +1964,8 @@ var ANNEX_MAX_CHUNKS = RagCore.ANNEX_MAX_CHUNKS;   // 별표당 청크 — rag_c
 
 // askedP(#335) = 질문이 지목한 별표 [{doc_name, no}](RagCore.fetchNamedAnnexes) — 있으면 상한 ANNEX_MAX_UNITS 안에서 조문 인용보다 먼저, 근거 조문이 없어도 싣는다.
 // 별표를 적지 않은 질문은 빈 배열이라 종전과 바이트 같다. rag.ts buildAnnexContext와 동일 유지.
-async function buildAnnexContext(chunks, question, askedP) {
+// onUnits(통째 싣기 — ANNEX_OPTS.whole, 꺼 두면 안 넘긴다) = 2칸이 정해진 뒤 한 번 불러 실을 별표 목록을 바꿔 받는다(호출측이 덧붙이기를 기다려 RagCore.fetchAnnexWhole).
+async function buildAnnexContext(chunks, question, askedP, onUnits) {
   lastAnnexSources = [];
   lastAnnexIds = [];
   lastAnnexUnits = [];
@@ -1981,8 +1982,9 @@ async function buildAnnexContext(chunks, question, askedP) {
     //    종전엔 앞 두 개를 자른 뒤 조회해, 조각 없는 별표(고시 제4조의 「영 [별표19]」 — 그 고시엔 별표 1·2뿐)가 두 칸을 빈 채로 차지했다.
     //    인용이 없어도 그냥 끝내면 안 된다 — 아래 2)의 '표 머리 보충'이 필요한 경우가 바로 이 경우다(별표 조각만 검색되고 조문은 안 잡힌 질문).
     //    첫 청크는 무조건(표의 열 이름이 여기에만 있다), 나머지는 질문 키워드 적중 수 → 질문 유사도 → 번호 순(pickAnnexChunks) —
-    //    「별표 N과 같다」 통째(ANNEX_OPTS.whole)는 꺼 둠. rag.ts와 동일 유지.
+    //    별표 통째(ANNEX_OPTS.whole, 아래 onUnits)는 켬(12-11 운영자 결정, 전체 상한 70,000과 함께). rag.ts와 동일 유지.
     var units = await RagCore.fetchAnnexUnits(chunks, asked, function(d, no) { return fetchAnnexUnit(d, '별표 ' + no + '(', question); }, question);
+    if (onUnits) units = await onUnits(units);
 
     var blocks = [];
     for (var i = 0; i < units.length; i++) {
@@ -3313,6 +3315,11 @@ async function buildAdvisoryContext(userText) {
   // 않는다(설계 H5). search_meta의 addons 행은 전체 상한을 적용한 뒤 남긴다(trimmed = 덜어 낸 개수). rag.ts buildAdvisoryContext와 동일 유지.
   var addT0 = performance.now(), addMs = 0, addErr = null;
   var addOnsEmpty = { text: '', chunks: [], ids: [], deleg: [], items: [], chars: 0, annexSources: [], addendum: 0, apply: 0, enforce: 0, enforceRow: 0 };
+  // 별표 통째 싣기(ANNEX_OPTS.whole, 켬 — 12-11 운영자 결정) — 켜면 순서가 하나 는다: 별표 동반 2칸이 정해짐(annexUnitsP로 덧붙이기에 먼저 알림) → 덧붙이기 완성 →
+  // RagCore.fetchAnnexWhole이 통째 별표를 고름 → 별표 구역 조립. 꺼 두면 아래 annexP·addOnsP는 종전과 같다(훅 없음). rag.ts와 동일 유지.
+  var wholeOn = !!(sb && RagCore.ANNEX_OPTS && RagCore.ANNEX_OPTS.whole);
+  var annexWhole = null, addOnsAfterWhole = null, annexUnitsReady = function() {};
+  var annexUnitsP = new Promise(function(res) { annexUnitsReady = res; });
   // 갈래 칸(#339)은 씨앗 맨 뒤(branch). 위임 표 행은 정찰 색인 ④가 다시 쓰므로 받아 둔다(rag.ts와 같음).
   var delegRowsSeen = [];
   var addOnsP = (sb ? RagCore.fetchAddOns({ extra: lawExtra, spill: spillChunks, rag: ragChunks, branch: branchChunks },
@@ -3320,7 +3327,7 @@ async function buildAdvisoryContext(userText) {
         annexRows: function(d, no) { return fetchAnnexRows(d, no, userText); }, addendaRows: fetchAddendaRows,
         citers: fetchCitingChunks },   // 집행 조문 칸(#337) — 역참조 발췌와 같은 조회
       // baseAnnex(2026-12-08) = 별표 동반 2칸에 실제로 실린 별표 — 덧붙이기 별표 칸이 그 별표를 다시 고르지 않게. annexP는 아래에서 만들어지므로 함수로 넘긴다(rag.ts와 같음)
-      { question: userText, baseAnnex: function() { return annexP.then(function() { return lastAnnexUnits.slice(); }); } })
+      { question: userText, baseAnnex: function() { return wholeOn ? annexUnitsP : annexP.then(function() { return lastAnnexUnits.slice(); }); } })
       .then(function(r) { addMs = Math.round(performance.now() - addT0); return r; })
     : Promise.resolve(addOnsEmpty))
     .catch(function(e) { console.warn('위임·같은 고시 덧붙이기 실패(건너뜀):', e); addMs = Math.round(performance.now() - addT0); addErr = String(e && e.message || e); return addOnsEmpty; });
@@ -3341,7 +3348,16 @@ async function buildAdvisoryContext(userText) {
   // rag.ts buildAdvisoryContext 호출부와 동일 유지 — 한쪽만 고치지 말 것.
   // 덧붙인 조문(상한 구제·위임·공통 인용)의 별표는 여기 넣지 않는다 — 덧붙이기 구역의 따로 1칸(예산 안, rag_core.js fetchAddOns)이다(#283-보론2).
   // 질문이 지목한 별표(#335, annexAskedP)는 상한 2칸의 첫 자리에 — 근거 조문이 그 별표를 인용하지 않아도 싣는다.
-  var annexP = buildAnnexContext(ragChunks.concat(lawExtra || []), userText, annexAskedP);   // 갈래 칸(#339)은 넣지 않는다(rag.ts와 같음 — 빈 둘째 칸을 채워 덜 수 없는 구역이 커졌다)
+  // 갈래 칸(#339)은 넣지 않는다(rag.ts와 같음 — 빈 둘째 칸을 채워 덜 수 없는 구역이 커졌다). 마지막 인자 = 별표 통째 싣기(꺼 두면 없음)
+  var annexP = buildAnnexContext(ragChunks.concat(lawExtra || []), userText, annexAskedP, wholeOn ? async function(units) {
+    annexUnitsReady(units.map(function(u) { return u.doc_name + '|' + u.no; }));
+    try {
+      var r = await RagCore.fetchAnnexWhole({ rag: ragChunks, extra: lawExtra, branch: branchChunks, spill: spillChunks }, units, await addOnsP, function(d, no) { return fetchAnnexRows(d, no, userText); });
+      if (r.whole) { annexWhole = r.whole; addOnsAfterWhole = r.addOns; }
+      return r.units;
+    } catch (e) { console.warn('별표 통째 싣기 실패(건너뜀):', e); return units; }
+  } : null);
+  if (wholeOn) annexP.then(function() { annexUnitsReady([]); }, function() { annexUnitsReady([]); });   // 별표 동반이 훅까지 못 간 때(근거 없음·조회 실패)도 덧붙이기가 풀리게 — 이미 풀렸으면 아무 일 없다
   var citingContext = '', _advCitingIds = [];
   var ce = await citingP;
   citingContext = ce.text || '';
@@ -3377,7 +3393,10 @@ async function buildAdvisoryContext(userText) {
   // 나머지 = 프롬프트에 들어가는 다른 구역 전부(관계도 블록 지침은 빼고 — 주제 목록 길이만큼의 차이).
   var restLen = [ragContext, lawArticleContext, citingContext, annexContext, pendingContext, kbContext, customContext, newsContext, lawTrackContext, assemblyContext]
     .reduce(function(a, t) { return a + String(t || '').length; }, 0);
-  var addOnsRaw = await addOnsP;
+  // 통째 별표(ANNEX_OPTS.whole)가 덧붙이기 별표 칸의 것이면 그 칸을 비운 꼴로 — 별표 구역이 만들어졌을 때만(조립이 실패했으면 종전대로 둔다). rag.ts와 같음
+  if (!annexContext) annexWhole = null;
+  var addOnsRaw = (annexWhole && addOnsAfterWhole) || await addOnsP;
+  if (annexWhole && lastAdvSearchMeta) lastAdvSearchMeta.push(RagCore.annexWholeMeta(annexWhole));
   // 정찰(#339 1-ⓓ·2-②, 꺼 둠) — 실린 자료(근거·갈래·상한 구제·덧붙이기·역참조)에서 한 걸음 닿는 조의 색인을 Haiku 5.5가 ≤8개 고르고, 고른 조를
   // 「[정찰로 보탠 조문]」 구역(덧붙이기 바로 뒤)에 싣는다. 역참조·덧붙이기·별표·주제의 입력에는 넣지 않는다. 늦으면 건너뛰고 실패하면 없이(fail-open). rag.ts와 같은 자리.
   var scout = RagCore.SCOUT_EMPTY || { text: '', chars: 0, ids: [], parts: [], chunks: [], items: [], annexSources: [] };
@@ -3431,6 +3450,8 @@ async function buildAdvisoryContext(userText) {
   yak.ids.forEach(function(id) { if (typeof id === 'number' && lastAdvChunkIds.indexOf(id) === -1) lastAdvChunkIds.push(id); });
   yak.chunks.forEach(function(c) { if (c.doc_name && lastRagSources.indexOf(YAK_SRC_PREFIX + c.doc_name) === -1) lastRagSources.push(YAK_SRC_PREFIX + c.doc_name); });
   if (yakMetaRow && yak.ids.length) yakMetaRow.ids_cut = Math.max(0, lastAdvChunkIds.length - VERIFY_IDS_MAX);   // 시행 전 제정 법령과 함께 발동하면 맨 뒤 약관 id가 잘릴 수 있다(알고 둠)
+  // 통째로 실은 별표(ANNEX_OPTS.whole, 켬 — 12-11 운영자 결정)의 조각 id는 맨 뒤 — 상한(VERIFY_IDS_MAX)에서 먼저 잘린다(별표 이름은 annex_sources로 따로 가므로 「있음」 판정은 그대로)
+  if (annexWhole) annexWhole.rows.forEach(function(c) { if (typeof c.id === 'number' && lastAdvChunkIds.indexOf(c.id) === -1) lastAdvChunkIds.push(c.id); });
   // 관련 법령 체계(#329) — 있음/미수록은 모델이 보는 조각(근거·덧붙인 조문·역참조·별표·시행 전 제정·약관)의 법령군으로 가른다. 이 구역의 글은
   // lastAdvChunkIds(인용 대조 원문)에 넣지 않고 목록 문서명도 출처에 넣지 않는다 — 출처 칸은 「관계도 주제: X」 배지만(설계 D5). rag.ts와 같은 순서.
   // search_meta에는 구역이 켜진 요청마다 한 행(rows = 실은 주제 수, scores = 가중 점수·raw = 센 횟수, best·bestRaw = 문턱 전 1위, cands = 문턱 넘은 주제 수,

@@ -158,7 +158,9 @@ export type SearchMeta = { fn: string; ms: number; rows: number | null; error: s
   syn?: boolean; off?: string[];   // syn·off = 요금·할인 대응 발동(#334, fn 'tariff' — RagCore.tariffMeta)
   // 자문 품질 1차 묶음(#339) — fn 'plan'(kind·laws·named·aspects = 질문 분석), 'branch'(named = 분석 지목 조 수), 'scout'(idx…items — RagCore.scoutMeta)
   kind?: string | null; laws?: number; named?: number; aspects?: number;
-  idx?: number; idxChars?: number; picks?: number; need?: number; missing?: string[]; skipped?: string | null; items?: string[] }[];
+  idx?: number; idxChars?: number; picks?: number; need?: number; missing?: string[]; skipped?: string | null; items?: string[];
+  was?: number; where?: string;   // 통째로 실은 별표(ANNEX_OPTS.whole, fn 'annex_whole' — RagCore.annexWholeMeta)
+  spots?: number; gated?: number; resolved?: number; merged?: number }[];   // spots·gated·resolved = 가리킨 법령 별표(ⓑ′, fn 'annex_parent' — rows = 실린 개수, items = 「법령|번호←근거 문서 조」, error = 실패한 조회 갈래)
 // 약관 게이트 행(#312-보론)은 RagCore.yakGateNote가 넣는 { fn: 'yak_gate', pass, words, dropped[, mode] } — ms·rows·error 없음(app.js와 같은 꼴)
 type RpcResult = { data?: unknown; error?: { code?: string; message?: string } | null } | null;
 function metaRpc(sb: SupabaseClient, meta: SearchMeta | undefined, fn: string, params: Record<string, unknown>) {
@@ -277,13 +279,17 @@ const buildRagContext: (chunks: Chunk[]) => string = RagCore.buildRagContext;   
 const ANNEX_MAX_UNITS: number = RagCore.ANNEX_MAX_UNITS;     // 질문당 별표 개수 — rag_core.js
 const ANNEX_MAX_CHUNKS: number = RagCore.ANNEX_MAX_CHUNKS;   // 별표당 청크 — rag_core.js
 
-interface AnnexRow { chunk_index: number; article_no?: string; content?: string }
+interface AnnexRow { id?: number; chunk_index: number; article_no?: string; content?: string }
+// 별표 동반 2칸의 한 별표(RagCore.fetchAnnexUnits) · 통째로 실은 별표(RagCore.fetchAnnexWhole의 whole — ANNEX_OPTS.whole, 켬 — 12-11 운영자 결정)
+type AnnexUnit = { doc_name: string; no: string; asked: boolean; all: AnnexRow[]; picked: AnnexRow[]; whole: boolean; via?: { doc_name: string; article_no: string; word: string; no: string } };
+type AnnexWhole = { doc_name: string; no: string; rows: AnnexRow[]; chars: number; was: number; where: string };
 
 // qEmbP = 질문 임베딩(별표 조각 동점 가르기 — 없으면 여기서 getQueryEmbedding(question), 같은 (모델, 글)이라 기억에서 나온다), meta = search_meta(annex_chunks_semantic 행)
 // askedP(#335) = 질문이 지목한 별표 [{doc_name, no}](RagCore.fetchNamedAnnexes) — 있으면 상한 ANNEX_MAX_UNITS 안에서 조문 인용보다 먼저, 근거 조문이 없어도 싣는다.
 // 별표를 적지 않은 질문은 빈 배열이라 종전과 바이트 같다. app.js buildAnnexContext와 동일 유지.
+// onUnits(통째 싣기 — ANNEX_OPTS.whole, 꺼 두면 안 넘긴다) = 2칸이 정해진 뒤 한 번 불러 실을 별표 목록을 바꿔 받는다(호출측이 덧붙이기를 기다려 RagCore.fetchAnnexWhole).
 async function buildAnnexContext(sb: SupabaseClient, chunks: Chunk[], question: string, qEmbP?: Promise<number[] | null>, meta?: SearchMeta,
-  askedP?: Promise<{ doc_name: string; no: string }[]>): Promise<{ text: string; sources: string[]; ids: string[]; units: string[] }> {
+  askedP?: Promise<{ doc_name: string; no: string }[]>, onUnits?: (units: AnnexUnit[]) => Promise<AnnexUnit[]>): Promise<{ text: string; sources: string[]; ids: string[]; units: string[] }> {
   const sources: string[] = [];
   // 1단계에서 실제로 실은 별표 열쇠 「문서명|번호」 — 덧붙이기 별표 칸이 같은 별표를 다시 고르지 않게 fetchAddOns(opts.baseAnnex)에 넘긴다(2026-12-08)
   const loaded: string[] = [];
@@ -300,14 +306,22 @@ async function buildAnnexContext(sb: SupabaseClient, chunks: Chunk[], question: 
     //    첫 자리 → 조문 인용(annexWanted: 약관 문서 ⓓ·급이 다른 「영 [별표N]」 건너뜀) 순으로, **조각이 있는 것만** ANNEX_MAX_UNITS개.
     //    종전엔 앞 두 개를 자른 뒤 조회해, 조각 없는 별표(고시 제4조의 「영 [별표19]」 — 그 고시엔 별표 1·2뿐)가 두 칸을 빈 채로 차지했다.
     //    인용이 없어도 그냥 끝내면 안 된다 — 아래 2)의 '표 머리 보충'이 필요한 경우가 바로 이 경우다(별표 조각만 검색되고 조문은 안 잡힌 질문).
-    //    첫 청크는 무조건, 나머지는 질문 키워드 적중 수 → 질문 유사도 → 번호 순(pickAnnexChunks) — 「별표 N과 같다」 통째(ANNEX_OPTS.whole)는 꺼 둠.
+    //    첫 청크는 무조건, 나머지는 질문 키워드 적중 수 → 질문 유사도 → 번호 순(pickAnnexChunks) — 별표 통째(ANNEX_OPTS.whole, 아래 onUnits)는 켬(12-11 운영자 결정, 전체 상한 70,000과 함께).
+    //    ⓑ′(ANNEX_OPTS.parentAnnex, 꺼 둠 — 2026-12-10): 급이 달라 건너뛴 「영 [별표19]」를 상위 법령 하나로 풀어 그 자리의 후보로 — 규칙은 rag_core.js
+    //    resolveParentAnnexes, 여기서는 조회 함수 셋(위임 표의 부모·감시 표의 현행 문서명·비공개 문서)만 넘긴다. 꺼져 있으면 불리지 않는다. app.js와 동일 유지.
     let embP: Promise<number[] | null> | undefined;
     const units = (await RagCore.fetchAnnexUnits(chunks, asked, (d: string, no: string) => {
       if (!embP) embP = qEmbP || getQueryEmbedding(question);   // 조회할 별표가 있을 때만(종전과 같음)
       return fetchAnnexUnit(sb, d, '별표 ' + no + '(', embP, meta);
-    }, question)) as Array<{ doc_name: string; no: string; asked: boolean; all: AnnexRow[]; picked: AnnexRow[]; whole: boolean }>;
+    }, question, {
+      delegParents: (f: string[]) => fetchDelegParents(sb, f),
+      familyDocs: (f: string[]) => fetchFamilyDocs(sb, f),
+      hiddenDocs: (d: string[]) => fetchHiddenDocs(sb, d),
+    })) as AnnexUnit[]
+      & { parentInfo?: { spots: number; gated: number; resolved: number; merged: number; loaded: number; items: string[]; error: string | null } };
+    if (units.parentInfo && meta) meta.push({ fn: 'annex_parent', ms: 0, rows: units.parentInfo.loaded, error: units.parentInfo.error, spots: units.parentInfo.spots, gated: units.parentInfo.gated, resolved: units.parentInfo.resolved, merged: units.parentInfo.merged, items: units.parentInfo.items });
     const blocks: string[] = [];
-    for (const w of units) {
+    for (const w of onUnits ? await onUnits(units) : units) {
       const all = w.all, picked = w.picked;
       loaded.push(w.doc_name + '|' + w.no);
 
@@ -315,6 +329,7 @@ async function buildAnnexContext(sb: SupabaseClient, chunks: Chunk[], question: 
       const omitted = all.length - picked.length;
       blocks.push('[' + w.doc_name + ' ' + title + ']'
         + (w.asked ? '\n※ 질문이 지목한 별표입니다.' : '')     // #335 — 조문 인용 별표는 종전 바이트 그대로
+        + (w.via ? '\n' + RagCore.annexViaNote(w.via, w.doc_name) : '')   // ⓑ′ — 상위 법령 별표(꺼 두면 via가 없다)
         + (omitted > 0 ? `\n※ 이 별표는 전체 ${all.length}개 조각 중 질문과 가까운 ${picked.length}개만 실었습니다. 표의 일부만 보이면 그렇게 밝히세요.` : '')
         + '\n' + picked.map((c) => c.content || '').join('\n'));
       sources.push(w.doc_name.split('(')[0].trim() + ' ' + title.split('(')[0].trim());
@@ -584,6 +599,20 @@ async function fetchDelegations(sb: SupabaseClient, fams: string[], keys: string
   if (meta) meta.push({ fn: 'law_delegations', ms: Math.round(performance.now() - t0), rows: err ? null : rows.length, error: err ? (err.code || err.message || 'error') : null, ...(capped ? { capped: true } : {}) });
   if (err) throw new Error(err.message || 'law_delegations 조회 실패');
   return rows;
+}
+// 위임 표에서 그 법령군이 **자식**인 행의 부모 법령군 전부 — ⓑ′ 상위 법령 별표(rag_core.js resolveParentAnnexes, ANNEX_OPTS.parentAnnex 꺼 둠)가
+// 고시의 「영 [별표19]」가 어느 시행령인지 정할 때 쓴다. 조 조건을 걸지 않는다(문서 전체의 부모가 한 법령군일 때만 푼다). app.js와 같은 조건.
+async function fetchDelegParents(sb: SupabaseClient, fams: string[]): Promise<{ parent_law: string; child_law: string }[]> {
+  const r = await sb.from('law_delegations').select('parent_law, child_law').in('child_law', fams).order('id', { ascending: true }).limit(1000);
+  if (r.error) throw new Error(r.error.message);
+  return (r.data || []) as { parent_law: string; child_law: string }[];
+}
+// 문서명들 가운데 비공개 조각이 있는 문서(#331 — 적재만 하고 숨긴 법령: 감시 표에는 있어도 자문에 싣지 않는다) — ⓑ′가 풀린 법령을 거를 때 쓴다.
+// 별표 조회(fetchAnnexUnit·annex_chunks_semantic)에는 공개 조건이 없다 — 자기 문서 별표는 검색(공개 조각)에서 나온 문서라 괜찮지만, 풀린 문서명은 감시 표에서 온다.
+async function fetchHiddenDocs(sb: SupabaseClient, docs: string[]): Promise<string[]> {
+  const r = await sb.from('document_chunks').select('doc_name').in('doc_name', docs).eq('status', 'current').eq('is_approved', false).limit(200);
+  if (r.error) throw new Error(r.error.message);
+  return [...new Set(((r.data || []) as { doc_name: string }[]).map((x) => x.doc_name))];
 }
 // 법령군의 현행 문서명 — 법령 감시 표(law_watch, anon·authenticated 읽기 정책)에서 한 번에. 고시처럼 감시 표에 없는 법령군은 빈 채로 두고
 // 아래 'X(%' 조회로 찾는다(2차 — 'X(%' 조회는 현행 조각 4만여 행을 훑는다: 버퍼 9,124·40ms → 문서명 지정 212·1.2ms, 재검토 §3④)
@@ -1457,6 +1486,7 @@ export interface AdvisoryContext {
   plan: Plan | null; branch: Chunk[];
   scout: { text: string; chars: number; ids: number[]; chunks: Chunk[]; items: { rid: string | null; kind: string; fam: string; key: string }[]; annexSources: string[]; [k: string]: unknown };
   checklist: string;
+  annexWhole: AnnexWhole | null;   // 통째로 실은 별표(ANNEX_OPTS.whole, 꺼 두면 null) — 인용 대조에도 넣는다
 }
 
 // ── 자문 컨텍스트 조립(검색·보강 단계) — answerAdvisory에서 분리(#201, 2026-09-24 B-2).
@@ -1637,6 +1667,12 @@ export async function buildAdvisoryContext(sb: SupabaseClient, question: string)
   // search_meta의 addons 행은 전체 상한을 적용한 뒤 남긴다(rows = 남은 항목, trimmed = 덜어 낸 개수).
   const addT0 = performance.now();
   let addMs = 0, addErr: string | null = null;
+  // 별표 통째 싣기(ANNEX_OPTS.whole, 켬 — 12-11 운영자 결정) — 켜면 순서가 하나 는다: 별표 동반 2칸이 정해짐(annexUnitsP로 덧붙이기에 먼저 알림) → 덧붙이기 완성 →
+  // RagCore.fetchAnnexWhole이 통째 별표를 고름 → 별표 구역 조립. 꺼 두면 아래 annexP·addOnsP는 종전과 같다(훅 없음). app.js와 동일 유지.
+  const wholeOn = !!(RagCore.ANNEX_OPTS && RagCore.ANNEX_OPTS.whole);
+  const annexWholeSel: { whole: AnnexWhole | null; addOns: AddOns | null } = { whole: null, addOns: null };
+  let annexUnitsReady: (keys: string[]) => void = () => {};
+  const annexUnitsP = new Promise<string[]>((res) => { annexUnitsReady = res; });
   // 갈래 칸(#339)은 씨앗 맨 뒤(branch — rag_core.js fetchAddOns). 위임 표 행은 정찰 색인 ④(덧붙이기 칸 밖으로 남은 행)가 다시 쓰므로 받아 둔다.
   let delegRowsSeen: DelegRow[] = [];
   const addOnsP: Promise<AddOns> = RagCore.fetchAddOns({ extra: extra2, spill: spill2, rag: chunks2, branch: branch2 }, {
@@ -1649,7 +1685,7 @@ export async function buildAdvisoryContext(sb: SupabaseClient, question: string)
     citers: (d: string, k: string) => fetchCitingChunks(sb, d, k),   // 집행 조문 칸(#337) — 자문 경로만(/law에는 넘기지 않는다, D7)
   // baseAnnex(2026-12-08) = 별표 동반 2칸에 실제로 실린 별표(아래 annexP의 units) — 덧붙이기 별표 칸이 그 별표를 다시 고르지 않게. annexP는 아래에서
   // 만들어지므로 함수로 넘긴다(fetchAddOns가 이 함수를 부르는 것은 이 동기 구간이 끝난 뒤라 그때는 annexP가 있다 — 실패하면 종전 어림). app.js와 동일 유지.
-  }, { question, baseAnnex: () => annexP.then((a) => a.units) }).then((r: AddOns) => { addMs = Math.round(performance.now() - addT0); return r; })
+  }, { question, baseAnnex: () => wholeOn ? annexUnitsP : annexP.then((a) => a.units) }).then((r: AddOns) => { addMs = Math.round(performance.now() - addT0); return r; })
     .catch((e: unknown) => { console.warn('위임·같은 고시 덧붙이기 실패(건너뜀):', e); addMs = Math.round(performance.now() - addT0); addErr = String((e as Error)?.message || e); return EMPTY_ADDONS; });
 
   // 별표 동반 인출(#90) — 조문이 「별표 N에 따른다」고 넘긴 그 표를 함께 싣는다.
@@ -1662,7 +1698,15 @@ export async function buildAdvisoryContext(sb: SupabaseClient, question: string)
   // 1차(#283)는 이 입력 끝에 이어 종전 2칸의 빈자리를 예산 밖으로 채웠고(문항별 최대 +9.8K자), 위임 조회가 끝나야 별표가 시작됐다.
   // 질문이 지목한 별표(#335, annexAskedP)는 상한 2칸의 첫 자리에 — 근거 조문이 그 별표를 인용하지 않아도 싣는다.
   // 갈래 칸(#339)은 넣지 않는다 — 비어 있던 둘째 칸을 채워 덜 수 없는 구역이 커지고 전체 상한에서 집행 조문이 먼저 덜렸다(11-08 s337 S08, 1,090 → 6,032자). 갈래 칸의 별표는 정찰 색인 ⑤로 닿는다
-  const annexP = buildAnnexContext(sb, chunks2.concat(extra2 as unknown as Chunk[]), question, qEmbP, meta, annexAskedP);
+  const annexP = buildAnnexContext(sb, chunks2.concat(extra2 as unknown as Chunk[]), question, qEmbP, meta, annexAskedP, wholeOn ? async (units: AnnexUnit[]) => {
+    annexUnitsReady(units.map((u) => u.doc_name + '|' + u.no));
+    try {
+      const r = await RagCore.fetchAnnexWhole({ rag: chunks2, extra: extra2, branch: branch2, spill: spill2 }, units, await addOnsP, (d: string, no: string) => fetchAnnexRows(sb, d, no, qEmbP, meta));
+      if (r.whole) { annexWholeSel.whole = r.whole; annexWholeSel.addOns = r.addOns; }
+      return r.units as AnnexUnit[];
+    } catch (e) { console.warn('별표 통째 싣기 실패(건너뜀):', e); return units; }
+  } : undefined);
+  if (wholeOn) annexP.then(() => annexUnitsReady([]), () => annexUnitsReady([]));   // 별표 동반이 훅까지 못 간 때(근거 없음·조회 실패)도 덧붙이기가 풀리게 — 이미 풀렸으면 아무 일 없다
   // 인용 조문의 시행예정 개정본(#303) — 대시보드 buildPendingContext(ragChunks)와 같은 입력(RAG 상위 15)·같은 규칙. 별표·역참조와 독립이라 함께 시작
   const pendingP = fetchPendingContext(sb, chunks2, meta);
 
@@ -1679,7 +1723,10 @@ export async function buildAdvisoryContext(sb: SupabaseClient, question: string)
   const annex = await annexP;
   const citing = await citingP;
   if (citing.chunks.length) console.log(`[역참조 발췌] ${citing.chunks.length}건(제재 ${citing.sanctions || 0})`);
-  const addOnsRaw: AddOns = await addOnsP;
+  // 통째 별표(ANNEX_OPTS.whole)가 덧붙이기 별표 칸의 것이면 그 칸을 비운 꼴로 — 별표 구역이 만들어졌을 때만(조립이 실패했으면 종전대로 둔다)
+  const annexWhole: AnnexWhole | null = annexWholeSel.whole && annex.text ? annexWholeSel.whole : null;
+  const addOnsRaw: AddOns = (annexWhole && annexWholeSel.addOns) || await addOnsP;
+  if (annexWhole) meta.push(RagCore.annexWholeMeta(annexWhole));
   // 정찰(#339 1-ⓓ·2-②, 꺼 둠) — 실린 자료(근거·갈래·상한 구제·덧붙이기·역참조)에서 한 걸음 닿는 조의 색인을 만들어 Haiku 5.5가 ≤8개 고르게 하고, 고른 조를
   // 「[정찰로 보탠 조문]」 구역(덧붙이기 바로 뒤)에 싣는다. 역참조·덧붙이기·별표·주제의 입력에는 넣지 않는다(사슬을 한 걸음으로). 띄우기 전 경과가 scoutSkipAfterMs면
   // 건너뛰고, 호출이 scoutMs 안에 안 오거나 실패하면 없이 간다(fail-open). 규칙·문구·상한은 rag_core.js fetchScout, app.js와 같은 자리.
@@ -1740,7 +1787,7 @@ export async function buildAdvisoryContext(sb: SupabaseClient, question: string)
   // 정찰 구역(#339)은 덧붙이기 바로 뒤 — 없으면 ''(종전과 바이트 같음)
   const systemVariable = buildRagContext(chunks2) + lawContext + addOns.text + (scout.text || '') + topic.text + citing.text + annex.text + pending + pendingNew.text + yak.text + buildKbContext(kb) + news.text + lawTrack + asm + checklist;
   return { chunks: chunks2, extra: extra2, addedIds, annex, citing, kb, news, asm, lawContext, pending, pendingNew, yak, topic, topicSel, lawTrack, systemVariable, searchMeta: meta, spill: spill2, addOns,
-    plan, branch: branch2, scout, checklist };
+    plan, branch: branch2, scout, checklist, annexWhole };
 }
 
 export async function answerAdvisory(sb: SupabaseClient, systemPrompt: string, question: string): Promise<AdvisoryResult> {
@@ -1750,7 +1797,7 @@ export async function answerAdvisory(sb: SupabaseClient, systemPrompt: string, q
   const lawDocsP = listLawDocNames(sb);
   lawDocsP.catch(() => {});
   const kbLawsP = fetchKbLawLists(sb);   // 보유 지식 베이스 절의 현행 법률 목록(#332) — 검색과 겹치게 지금 띄운다
-  const { chunks: chunks2, extra: extra2, addedIds, annex, citing, kb, news, systemVariable, searchMeta, spill: spill2, addOns, pendingNew, yak, topic, branch: branch2, scout } = await buildAdvisoryContext(sb, question);
+  const { chunks: chunks2, extra: extra2, addedIds, annex, citing, kb, news, systemVariable, searchMeta, spill: spill2, addOns, pendingNew, yak, topic, branch: branch2, scout, annexWhole } = await buildAdvisoryContext(sb, question);
 
   const telegramGuide = '\n\n---\n\n[텔레그램 답변 형식 지침]\n' +
     '이 답변은 텔레그램 메시지로 전송됩니다. 다음을 지키세요:\n' +
@@ -1799,8 +1846,8 @@ export async function answerAdvisory(sb: SupabaseClient, systemPrompt: string, q
     const vr = await CiteVerify.verifyCitations({
       // 덧붙인 조문(#283 상한 구제·위임·같은 고시)도 대조 대상 — 판정 규칙(cite_verify.js)은 그대로, 근거 조각이 늘 뿐
       // 시행 전 제정 법령(#311)의 조각도 — 그 법령 조문 인용이 그 원문과 대조되게(맨 뒤)
-      // 갈래 칸·정찰로 보탠 조문(#339)도 — 꺼 두면 둘 다 빈 목록(종전과 같은 입력)
-      answer: rawAnswer, chunks: (extra2 as unknown as Chunk[]).concat(chunks2).concat(citing.chunks).concat(spill2).concat(branch2).concat(addOns.chunks).concat(scout.chunks).concat(pendingNew.chunks).concat(yak.chunks),
+      // 갈래 칸·정찰로 보탠 조문(#339)도 — 꺼 두면 둘 다 빈 목록(종전과 같은 입력). 통째로 실은 별표(ANNEX_OPTS.whole, 켬 — 12-11 운영자 결정)는 맨 뒤
+      answer: rawAnswer, chunks: (extra2 as unknown as Chunk[]).concat(chunks2).concat(citing.chunks).concat(spill2).concat(branch2).concat(addOns.chunks).concat(scout.chunks).concat(pendingNew.chunks).concat(yak.chunks).concat(annexWhole ? [RagCore.annexWholeChunk(annexWhole)] : []),
       annexSources: annex.sources.concat(addOns.annexSources || [], scout.annexSources || []), systemPrompt,
       // 900은 24건 판정 JSON에 빠듯(#205). 상한 48(#340)이면 1차 출력이 최대 ≈2,800토큰(A/B P0o 19건 1,085 = 건당 ≈57) — 3000에 닿아 잘리지 않게 6000
       callHaiku: (sys: string, u: string) => callHaikuText(sb, apiKey, sys, u, 'rag.ts:citeJudge', 6000),

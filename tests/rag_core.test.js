@@ -37,6 +37,8 @@ var NAMES = ['PRIORITY_KW_RE', 'VERB_TAIL', 'extractKeywords', 'LAW_SYNONYMS', '
   'XREF_OPTS', 'pickXrefs', 'xrefTargets', 'annexWanted', 'annexBlock', 'pickAnnexChunks', 'docDate',
   // 별표 싣기 보완(2026-12-08 — 조각 없는 별표 건너뛰기·급이 다른 「영 [별표N]」·「별표 N과 같다」 통째)
   'ANNEX_OPTS', 'docGrade', 'annexOtherGrade', 'annexSameRefs', 'fetchAnnexUnits',
+  // 별표 통째 싣기(사내 꼴, 꺼 둠 — 2026-12-10)
+  'fetchAnnexWhole', 'pickAnnexWhole', 'annexWholeCands', 'annexWholeMeta', 'annexWholeChunk',
   // 법령 용어 동의어(L5′, #289)
   'LAW_TERM_SYNONYMS', 'LAW_TERM_MAX', 'lawTermKeywords',
   // L8 경과조치 따라가기(#290)
@@ -774,8 +776,9 @@ var annexUnitTests = (async function () {
   var Y = 'SK텔레콤 5G 이용약관(약관)(2026.8)(20260826)';
   var O = RC.ANNEX_OPTS, keep = JSON.parse(JSON.stringify(O));
   var set = function (o) { Object.keys(keep).forEach(function (k) { O[k] = keep[k]; }); Object.keys(o || {}).forEach(function (k) { O[k] = o[k]; }); };
-  eq('ANNEX_OPTS 기본값 — A 켬(skipEmpty·gradeGuard)·B 꺼 둠(whole), 조회 상한 6·3, 통째 20조각·16,000자·질문당 1개', keep,
-    { skipEmpty: true, maxTries: 6, addonTries: 3, gradeGuard: true, whole: false, wholeMaxChunks: 20, wholeMaxChars: 16000, wholeMaxUnits: 1 });
+  eq('ANNEX_OPTS 기본값 — A 켬(skipEmpty·gradeGuard)·B 켬(whole, 12-11 운영자 결정 — 넓힘 네 가지는 사내 꼴)·ⓑ′ 꺼 둠(parentAnnex), 조회 상한 6·3, 통째 20조각·16,000자·질문당 1개', keep,
+    { skipEmpty: true, maxTries: 6, addonTries: 3, gradeGuard: true, whole: true, wholeMaxChunks: 20, wholeMaxChars: 16000, wholeMaxUnits: 1,
+      wholeAsked: true, wholeOwn: true, wholeAddon: true, wholeGround: 'fill', wholeSkipFull: false, parentAnnex: false, parentTop: 0, parentMinHits: 0, parentHitUnit: 'sent' });
   eq('docGrade — 법률·대통령령·부령/총리령·그 밖(고시·약관·빈 값)', [L, R, RU, '어느 규칙(총리령)(제1호)(20260101)', N, MU, Y, ''].map(RC.docGrade), ['법', '영', '규칙', '규칙', '', '', '', '']);
   var og = function (text, doc) { return RC.annexOtherGrade(text, text.indexOf('별표'), doc); };
   eq('annexOtherGrade 고시 안의 「영 [별표19]」·「영 별표 3」·「시행령 별표」·「시행규칙 [별표」·「법 별표」는 남의 별표', [og('정원은 영 [별표19]에 따른다', N), og('영 별표 3', N), og('전파법 시행령 별표 3', N),
@@ -838,26 +841,112 @@ var annexUnitTests = (async function () {
   eq('fetchAnnexUnits 약관 조(ⓓ)·별표 조각 자신의 인용은 후보가 아님 — 조회 0', [a7.calls, a7.units], [[], []]);
   eq('fetchAnnexUnits 근거·지목 둘 다 없으면 빈 배열', (await run([], null, has3)).units, []);
 
-  // B — 「별표 N과 같다」 통째(whole)
+  // B — 별표 통째(whole, 꺼 둠). 12-08 좁은 꼴 → 12-10 사내 꼴: 2칸(fetchAnnexUnits)·덧붙이기가 정해진 뒤 fetchAnnexWhole이 고른다
   var c115 = { doc_name: R, article_no: '115조(무선종사자의 자격종목별 종사범위)', content: '법 제70조제3항에 따른 무선종사자의 자격종목별 종사범위는 별표 17과 같다.' };
   eq('annexSameRefs 「별표 N과 같다」·「[별표 N]과 같다」·「별표 N의M와 같다」만, 「에 따른다」·급이 다른 별표·약관·별표 조각은 아님', Object.keys(RC.annexSameRefs([c115,
     { doc_name: R, article_no: '20조(x)', content: '[별표 3]과 같다. 별표 2의3 와 같다. 별표 6에 따른다. 법 별표 9와 같다. 「전기통신사업법 시행령」 별표 4와 같다.' },
     { doc_name: Y, article_no: '1조(x)', content: '별표 1과 같다' }, { doc_name: R, article_no: '별표 5(x)', content: '별표 8과 같다' }])).sort(), [R + '|17', R + '|2의3', R + '|3']);
   var has17 = {}; has17[R + '|17'] = mkRows('17', 15, 700); has17[R + '|3'] = mkRows('3', 9, 100); has17[R + '|21'] = mkRows('21', 21, 10); has17[R + '|30'] = mkRows('30', 10, 1700); has17[R + '|4'] = mkRows('4', 5, 10);
+  has17[R + '|5'] = mkRows('5', 8, 10); has17[R + '|20'] = mkRows('20', 20, 10); has17[N + '|1'] = mkRows('1', 3); has17[N + '|2'] = mkRows('2', 2);
+  // 글자 수 경계 — 별표 16은 정확히 16,000자(10조각), 별표 18은 16,001자
+  var exact = function (no, total) { var rows = []; for (var i = 0; i < 10; i++) rows.push({ id: Number(no) * 100 + i, chunk_index: i, article_no: '별표 ' + no + '(표)', content: 'y'.repeat(i < 9 ? 1600 : total - 9 * 1600) }); return rows; };
+  has17[R + '|16'] = exact('16', 16000); has17[R + '|18'] = exact('18', 16001);
   var b0 = await run([c115], [], has17, '무선종사자 자격종목별 종사범위');
-  eq('fetchAnnexUnits whole 끔(기본) — 15조각 별표도 6조각(지침 「별표당 6청크」 그대로)', [b0.units[0].picked.length, b0.units[0].whole, b0.units[0].all.length], [6, false, 15]);
   set({ whole: true });
-  var b1 = await run([c115], [], has17, '무선종사자 자격종목별 종사범위');
-  eq('fetchAnnexUnits whole 켬 — 「별표 17과 같다」·15조각·16,000자 이하면 전부(문서 순)', [b1.units[0].picked.length, b1.units[0].whole, b1.units[0].picked[0].chunk_index, b1.units[0].picked[14].chunk_index], [15, true, 300, 314]);
+  var b0on = await run([c115], [], has17, '무선종사자 자격종목별 종사범위');
+  eq('fetchAnnexUnits는 whole을 켜도 종전 그대로(15조각 별표도 6조각·whole false) — 통째는 fetchAnnexWhole의 몫', [b0.units[0].picked.length, b0.units[0].whole, b0.units[0].all.length, JSON.stringify(b0on) === JSON.stringify(b0)], [6, false, 15, true]);
+  set();
+  // 시험용: 2칸 → fetchAnnexWhole. lists = { rag, extra, branch, spill }, ao = 덧붙이기 결과(없으면 빈 꼴)
+  var noAo = { text: '', chunks: [], ids: [], items: [], parts: {} };
+  var runW = async function (lists, asked, opts, ao) {
+    set(Object.assign({ whole: true }, opts || {}));
+    var r2 = await run((lists.rag || []).concat(lists.extra || []), asked || [], has17, '무선종사자 자격종목별 종사범위');
+    var calls = [], a0 = ao || noAo;
+    var w = await RC.fetchAnnexWhole(lists, r2.units, a0, function (d, no) { calls.push(no); return Promise.resolve((has17[d + '|' + no] || []).slice().reverse()); });
+    set();
+    return { calls: calls, units: w.units, before: r2.units, ao: w.addOns, ao0: a0, w: w.whole, n: w.wholes.length,
+      pick: w.whole ? [w.whole.no, w.whole.where, w.whole.was, w.whole.rows.length] : null, list: w.units.map(function (u) { return u.no + ':' + u.picked.length + (u.whole ? '*' : ''); }) };
+  };
+  var NARROW = { wholeAsked: false, wholeOwn: false, wholeAddon: false, wholeGround: 'base', wholeSkipFull: true };   // 12-08 좁은 꼴
+  var w0 = await runW({ rag: [c115] }, [], { whole: false });
+  eq('fetchAnnexWhole 끔(기본) = 받은 그대로(같은 배열·같은 덧붙이기 객체)·조회 0', [w0.units === w0.before, w0.ao === w0.ao0, w0.w, w0.calls], [true, true, null, []]);
+  var w1 = await runW({ rag: [c115] });
+  eq('fetchAnnexWhole 켬 — 2칸에 든 「별표 17과 같다」는 그 자리에서 전부(문서 순), 조회 추가 0, 덧붙이기 그대로', [w1.pick, w1.list, w1.units[0].picked[0].chunk_index, w1.units[0].picked[14].chunk_index, w1.calls, w1.ao === w1.ao0], [['17', 'slot', 6, 15], ['17:15*'], 300, 314, [], true]);
   var cTwo = { doc_name: R, article_no: '20조(x)', content: '별표 3과 같다. 별표 17과 같다.' };
-  var b2 = await run([cTwo], [], has17);
-  eq('fetchAnnexUnits whole 질문당 wholeMaxUnits(1)개 — 둘째는 6조각', b2.units.map(function (u) { return [u.no, u.whole, u.picked.length]; }), [['3', true, 9], ['17', false, 6]]);
-  var b3 = await run([{ doc_name: R, article_no: '21조(x)', content: '별표 21과 같다. 별표 30과 같다. 별표 4와 같다.' }], [], has17);
-  eq('fetchAnnexUnits whole 조건 밖 — 21조각(조각 수 초과)·17,000자(글자 수 초과)는 6조각', b3.units.map(function (u) { return [u.no, u.whole, u.picked.length]; }), [['21', false, 6], ['30', false, 6]]);
-  var b4 = await run([{ doc_name: R, article_no: '22조(x)', content: '별표 4와 같다. 별표 17에 따른다.' }], [], has17);
-  eq('fetchAnnexUnits whole — 6조각 이하는 원래 전부라 표시 없음, 「에 따른다」는 대상 아님', b4.units.map(function (u) { return [u.no, u.whole, u.picked.length]; }), [['4', false, 5], ['17', false, 6]]);
-  var b5 = await run([c115], [{ doc_name: R, no: '17' }], has17);
-  eq('fetchAnnexUnits whole — 질문이 지목한 별표(#335)는 대상 아님(종전 6조각)', b5.units.map(function (u) { return [u.no, u.asked, u.whole, u.picked.length]; }), [['17', true, false, 6]]);
+  var w2 = await runW({ rag: [cTwo] });
+  var w2b = await runW({ rag: [cTwo] }, [], { wholeMaxUnits: 2 });
+  eq('fetchAnnexWhole 질문당 wholeMaxUnits(1)개 — 근거 순위의 첫 것만, 2로 올리면 둘', [w2.list, w2.n, w2b.list, w2b.n], [['3:9*', '17:6'], 1, ['3:9*', '17:15*'], 2]);
+  // 크기 경계 — 20조각·16,000자는 대상, 21조각·16,001자는 아님(다음 후보로)
+  var same = function (no) { return { doc_name: R, article_no: no + '0조(x)', content: '별표 ' + no + '과 같다.' }; };
+  eq('fetchAnnexWhole 크기 경계 — 20조각·16,000자까지, 21조각·16,001자는 종전 6조각', [(await runW({ rag: [same('20')] })).pick, (await runW({ rag: [same('21')] })).pick, (await runW({ rag: [same('16')] })).pick, (await runW({ rag: [same('18')] })).pick, (await runW({ rag: [same('30')] })).pick],
+    [['20', 'slot', 6, 20], null, ['16', 'slot', 6, 10], null, null]);
+  eq('fetchAnnexWhole 크기가 넘는 첫 후보는 건너뛰고 다음 후보를 본다', (await runW({ rag: [same('21'), same('17')] })).pick, ['17', 'slot', 6, 15]);
+  eq('fetchAnnexWhole 「에 따른다」는 대상 아님(덧붙이기·근거 어디서도)', (await runW({ rag: [{ doc_name: R, article_no: '22조(x)', content: '별표 17에 따른다.' }] })).pick, null);
+  // ㉠ 지목 별표(#335)
+  var w3 = await runW({ rag: [same('3')] }, [{ doc_name: R, no: '17' }]);
+  var w3off = await runW({ rag: [same('3'), c115] }, [{ doc_name: R, no: '17' }], { wholeAsked: false });
+  eq('fetchAnnexWhole wholeAsked — 질문이 지목한 별표가 「과 같다」 인용보다 먼저(기본), 끄면 지목 별표는 대상이 아님(인용이 가리켜도)', [w3.pick, w3.list, w3off.pick, w3off.list], [['17', 'slot', 6, 15], ['17:15*', '3:6'], ['3', 'slot', 6, 9], ['17:6', '3:9*']]);
+  eq('fetchAnnexWhole 지목 별표가 크기를 넘으면 근거의 「과 같다」 별표로', (await runW({ rag: [c115] }, [{ doc_name: R, no: '21' }])).pick, ['17', 'slot', 6, 15]);
+  eq('fetchAnnexWhole wholeSkipFull — 기본(사내 꼴)은 이미 다 실린 지목 별표(5조각)도 질문당 1개 몫을 쓴다, 켜면 건너뛰고 다음 후보', [(await runW({ rag: [c115] }, [{ doc_name: R, no: '4' }])).pick, (await runW({ rag: [c115] }, [{ doc_name: R, no: '4' }], { wholeSkipFull: true })).pick],
+    [['4', 'slot', 5, 5], ['17', 'slot', 6, 15]]);
+  // ㉡ 2칸 밖 — 따로 한 칸. 고시 조(별표 1·2)가 근거 1위라 2칸을 먼저 차지하고 시행령 조의 별표 17이 밀린 꼴(사내 계기)
+  var nt2 = { doc_name: N, article_no: '4조(x)', content: '별표 1과 별표 2에 따른다.' };
+  var w4 = await runW({ rag: [nt2, c115] });
+  var w4off = await runW({ rag: [nt2, c115] }, [], { wholeOwn: false });
+  eq('fetchAnnexWhole wholeOwn — 2칸 밖 별표는 같은 구역 끝에 따로 한 칸(새로 조회, 문서 순), 끄면 안 실림', [w4.pick, w4.list, w4.units[2].asked, w4.units[2].picked[0].chunk_index, w4.calls, w4off.pick, w4off.calls], [['17', 'own', 0, 15], ['1:3', '2:2', '17:15*'], false, 300, ['17'], null, []]);
+  eq('fetchAnnexWhole 따로 한 칸 — 정밀검색·갈래의 인용도 근거, 조각 없는 별표는 건너뛰고 다음 후보', [(await runW({ rag: [nt2], extra: [same('99'), c115] })).pick, (await runW({ rag: [nt2], branch: [c115] })).pick], [['17', 'own', 0, 15], ['17', 'own', 0, 15]]);
+  var miss = ['91', '92', '93', '94', '95', '96'].map(same);
+  eq('fetchAnnexWhole 안 실린 별표 조회는 maxTries(6)개까지', (await runW({ rag: [nt2].concat(miss, [c115]) })).calls, ['91', '92', '93', '94', '95', '96']);
+  // ㉢ 좁힘 — 상한 구제·덧붙인 조문의 인용은 이미 실린 별표를 채울 때만
+  var rRef = { doc_name: R, article_no: '30조(x)', content: '별표 17에 따른다.' };   // 2칸에 6조각으로만 실린다(「과 같다」 아님)
+  var aoXref = { text: 'x', chunks: [Object.assign({ id: 9, _addon: 'xref' }, c115)], ids: [9], items: [], parts: {} };
+  eq("fetchAnnexWhole wholeGround 'fill' — 상한 구제·덧붙인 조문이 가리킨 안 실린 별표는 대상 아님, 2칸에 실린 것은 채운다", [(await runW({ rag: [nt2], spill: [c115] })).pick, (await runW({ rag: [nt2] }, [], {}, aoXref)).pick,
+    (await runW({ rag: [rRef], spill: [c115] })).pick, (await runW({ rag: [rRef] }, [], {}, aoXref)).pick], [null, null, ['17', 'slot', 6, 15], ['17', 'slot', 6, 15]]);
+  eq("fetchAnnexWhole wholeGround 'base'면 근거 조문만, 'all'이면 상한 구제·덧붙인 조문도 새로 싣는다(좁히기 전)", [(await runW({ rag: [rRef], spill: [c115] }, [], { wholeGround: 'base' })).pick, (await runW({ rag: [nt2], spill: [c115] }, [], { wholeGround: 'all' })).pick,
+    (await runW({ rag: [nt2] }, [], { wholeGround: 'all' }, aoXref)).pick], [null, ['17', 'own', 0, 15], ['17', 'own', 0, 15]]);
+  var aoKind = function (k) { return { text: 'x', chunks: [Object.assign({ id: 9, _addon: k }, c115)], ids: [9], items: [], parts: {} }; };
+  eq('fetchAnnexWhole 덧붙이기의 별표·부칙 항목은 인용으로 보지 않고, 조문 항목은 종류를 가리지 않음(위임·준용·공통 인용·이웃·집행)', [(await runW({ rag: [rRef] }, [], {}, aoKind('annex'))).pick, (await runW({ rag: [rRef] }, [], {}, aoKind('addendum'))).pick,
+    (await runW({ rag: [rRef] }, [], {}, aoKind('deleg'))).pick, (await runW({ rag: [rRef] }, [], {}, aoKind('apply'))).pick, (await runW({ rag: [rRef] }, [], {}, aoKind('neighbor'))).pick, (await runW({ rag: [rRef] }, [], {}, aoKind('enforce'))).pick].map(function (x) { return x ? x[0] : null; }), [null, null, '17', '17', '17', '17']);
+  set({ whole: true });
+  var pk = await RC.pickAnnexWhole([{ doc_name: R, no: '17', fill: true }, { doc_name: R, no: '17', fill: false }], [], noAo, function () { return Promise.resolve(has17[R + '|17']); });
+  set();
+  eq('pickAnnexWhole 채우기만이라 건너뛴 별표는 「본 것」으로 치지 않음 — 뒤에 오는 근거 조문이 가리키면 싣는다', pk.map(function (x) { return [x.no, x.where]; }), [['17', 'own']]);
+  eq('fetchAnnexWhole 근거가 채우기보다 먼저 — 근거의 별표 3이 상한 구제의 별표 17(2칸에 실림)을 이김', (await runW({ rag: [rRef, same('3')], spill: [c115] })).pick, ['3', 'slot', 6, 9]);
+  // ㉣ 덧붙이기 별표 칸과 같은 별표 — 실제 fetchAddOns 결과로(시행령 44조가 「별표 13과 같다」)
+  var R13 = '전파법 시행령(대통령령)(제10000호)(20250101)';
+  has17[R13 + '|13'] = mkRows('13', 9, 100);
+  var mkA = function () {
+    return RC.fetchAddOns({ extra: [{ id: 1, doc_name: L, article_no: '24조(검사)', content: '제24조' }], rag: [] }, {
+      delegations: function () { return Promise.resolve([{ parent_law: '전파법', parent_article: '24조', child_law: '전파법 시행령', child_article: '44조', child_title: 'a', child_kind: '시행령' }]); },
+      familyDocs: function () { return Promise.resolve([{ law_name: '전파법 시행령', doc_name: R13 }]); },
+      familyArticle: function (fam, key) { return Promise.resolve([{ id: 62, doc_name: R13, article_no: key + '(새)', chunk_index: 1, content: '제44조 수수료는 별표 13과 같다.' }]); },
+      docArticles: function () { return Promise.resolve([]); },
+      annexRows: function (d, no) { return Promise.resolve(has17[d + '|' + no] || []); } }, { baseAnnex: [] });
+  };
+  var ao13 = await mkA();
+  var w5 = await runW({ extra: [{ id: 1, doc_name: L, article_no: '24조(검사)', content: '제24조' }] }, [], {}, ao13);
+  eq('fetchAnnexWhole wholeAddon — 덧붙이기 별표 칸과 같은 별표면 그 칸을 비우고 별표 구역에 전부', [ao13.parts.annex.no, ao13.parts.annex.cis.length, w5.pick, w5.list, w5.calls, w5.ao.parts.annex, w5.ao.annexSources, w5.ao.items.map(function (x) { return x.sec; }), w5.ao.budgetUsed === ao13.budgetUsed],
+    ['13', 6, ['13', 'addon', 6, 9], ['13:9*'], ['13'], null, [], ['deleg'], true]);
+  eq('fetchAnnexWhole wholeAddon — 비운 뒤의 덧붙이기 글 = 별표 칸만 빠진 글(다른 항목은 그대로), 받은 객체는 고치지 않음', [w5.ao.text.length < ao13.text.length, w5.ao.text === RC.buildAddOnContext(ao13.parts.deleg, [], [], null, [], [], []), ao13.parts.annex !== null], [true, true, true]);
+  var w5off = await runW({ extra: [{ id: 1, doc_name: L, article_no: '24조(검사)', content: '제24조' }] }, [], { wholeAddon: false }, ao13);
+  eq('fetchAnnexWhole wholeAddon 끔 — 덧붙이기 별표 칸은 그대로(그 별표는 후보가 아님)', [w5off.pick, w5off.ao === ao13, w5off.calls], [null, true, []]);
+  var w5base = await runW({ rag: [nt2, { doc_name: R13, article_no: '44조(새)', content: '제44조 수수료는 별표 13과 같다.' }] }, [], { wholeGround: 'base' }, ao13);
+  eq('fetchAnnexWhole 근거 조문이 가리킨 별표가 덧붙이기 별표 칸에 있으면 그 칸을 비우고 싣는다', [w5base.pick, w5base.ao.parts.annex], [['13', 'addon', 6, 9], null]);
+  // 12-08 좁은 꼴 — 넓힌 값을 다 끄면 종전 좁은 꼴과 같은 답
+  eq('fetchAnnexWhole 좁은 꼴(넓힘 전부 끔) = 12-08 꼴 — 2칸의 「과 같다」 7~20조각만, 지목 별표·따로 한 칸·덧붙이기 칸·상한 구제 없음',
+    [(await runW({ rag: [c115] }, [], NARROW)).list, (await runW({ rag: [cTwo] }, [], NARROW)).list, (await runW({ rag: [{ doc_name: R, article_no: '21조(x)', content: '별표 21과 같다. 별표 30과 같다. 별표 4와 같다.' }] }, [], NARROW)).list,
+     (await runW({ rag: [{ doc_name: R, article_no: '22조(x)', content: '별표 4와 같다. 별표 17에 따른다.' }] }, [], NARROW)).list, (await runW({ rag: [c115] }, [{ doc_name: R, no: '17' }], NARROW)).list, (await runW({ rag: [nt2, c115] }, [], NARROW)).list, (await runW({ rag: [rRef], spill: [c115] }, [], NARROW)).list],
+    [['17:15*'], ['3:9*', '17:6'], ['21:6', '30:6'], ['4:5', '17:6'], ['17:6'], ['1:3', '2:2'], ['17:6']]);
+  eq('annexWholeMeta·annexWholeChunk — search_meta 행, 인용 대조 조각(본문을 이어 붙인 한 조각)', [RC.annexWholeMeta(w4.w), (function (c) { return [c.id, c.doc_name === R, c.article_no, c.content.split('\n').length]; })(RC.annexWholeChunk(w4.w))],
+    [{ fn: 'annex_whole', ms: 0, rows: 15, error: null, chars: w4.w.chars, was: 0, where: 'own', items: ['전파법 시행령|별표 17'] }, [1700, true, '별표 17(표)', 15]]);
+  // 두 파일 배선 — 스위치 안에서만, 자문 경로 한 번씩(/law에는 없음)
+  (function () {
+    var app = fs.readFileSync(path.join(ROOT, 'app.js'), 'utf8'), ts = fs.readFileSync(path.join(ROOT, 'supabase', 'functions', '_shared', 'rag.ts'), 'utf8');
+    var n = function (t, re) { return (t.match(re) || []).length; };
+    eq('app.js·rag.ts 통째 배선 — fetchAnnexWhole 한 번(wholeOn일 때만 넘기는 훅 안)·덧붙이기에 2칸을 먼저 알림·약속 안전망',
+      [[app, ts].map(function (t) { return [n(t, /RagCore\.fetchAnnexWhole\(/g), n(t, /wholeOn \? async /g), n(t, /wholeOn \? annexUnitsP : annexP\.then/g), n(t, /if \(wholeOn\) annexP\.then\(/g), n(t, /RagCore\.annexWholeMeta\(/g)]; })][0],
+      [[1, 1, 1, 1, 1], [1, 1, 1, 1, 1]]);
+  })();
   set();
 
   // 덧붙이기 별표 칸 — 실제 실린 목록(opts.baseAnnex)·첫 후보가 비면 다음 후보(addonTries)
@@ -891,6 +980,160 @@ var annexUnitTests = (async function () {
   var f4 = mkF('제44조 별표 98 및 별표 13에 따른다.', ['98']);
   eq('fetchAddOns skipEmpty 끔 = 종전(첫 후보만 보고 칸을 비움·baseAnnex는 줘도 안 씀)', [annexNo(await RC.fetchAddOns(lists, f4.f, {})), f4.calls, annexNo(await RC.fetchAddOns(lists, mkF('제44조 별표 13에 따른다.').f, { baseAnnex: [R10 + '|13'] }))],
     [null, ['98'], '13']);
+  set();
+
+  // ── ⓑ′ 상위 법령 별표(ANNEX_OPTS.parentAnnex, 2026-12-10 — 꺼 둠). 실DB 꼴: 무선종사자 고시 제4조 「영 [별표19]」·「영 [별표22]」 → 전파법 시행령 별표 19·22,
+  //    전기통신번호관리세칙 제3조 「법 시행령 별표1」, 시내전화 번호이동성 기준 제6조 「전기통신사업법 시행령 별표1」, 정보통신기반 보호법 시행규칙 「영 별표 2」 ──
+  var R2 = '전파법 시행령(대통령령)(제36000호)(20261203)', Rold = '전파법 시행령(대통령령)(제35000호)(20250101)';
+  var TB = '전기통신사업법 시행령(대통령령)(제35500호)(20260101)', TBN = '전기통신번호관리세칙(과학기술정보통신부고시)(제2024-1호)(20240101)';
+  var gwOf = function (text, doc) { var g = RC.annexGradeWord(text, text.indexOf('별표'), doc); return g ? [g.word, g.grade, text.slice(g.at, g.at + g.word.length)] : null; };
+  eq('annexGradeWord 낱말·급·자리 — 영 [별표19]·법 시행령 별표1·규칙 별표·급 같으면 null', [gwOf('정원은 영 [별표19]에 따른다', N), gwOf('회선설비 보유사업자 : 법 시행령 별표1 제1호', TBN), gwOf('경우에는 규칙 별표 1의', G),
+    gwOf('이 영 별표 3', R), gwOf('이 규칙 별표 1', MU), gwOf('별표 1', N)], [['영', '영', '영'], ['시행령', '영', '시행령'], ['규칙', '규칙', '규칙'], null, null, null]);
+  eq('annexRefs withSpots=false = annexWanted(종전과 같은 값·같은 꼴)', [RC.annexRefs([c4], false), RC.annexRefs([c4], false)], [RC.annexWanted([c4]), [{ doc_name: N, no: '1' }, { doc_name: N, no: '2' }]]);
+  eq('annexRefs withSpots=true — 급 거르기에 걸린 인용을 그 자리에(중복도 그대로), 자기 별표는 종전대로', RC.annexRefs([c4], true).map(function (r) { return r.no + (r.spot ? ':' + r.spot.word + ':' + r.spot.grade + ':' + r.spot.article_no.slice(0, 2) : ''); }),
+    ['19:영:영:4조', '22:영:영:4조', '1', '2']);
+  var PO = { '무선종사자 자격·정원 배치기준 등에 관한 고시': ['전파법 시행령', '전파법'], '두 부모 고시': ['전파법 시행령', '방송법'], '전기통신번호관리세칙': ['전기통신사업법'] };
+  eq('annexParentBase — 고시는 위임 표 부모의 바탕 법률이 하나일 때만(시행령·법률 행이 섞여도 하나), 둘이면·행이 없으면 null',
+    [RC.annexParentBase(N, PO), RC.annexParentBase('두 부모 고시(과학기술정보통신부고시)(제1호)(20260101)', PO), RC.annexParentBase(G, PO), RC.annexParentBase(TBN, PO), RC.annexParentBase('과기정통부_보도자료_2024.md', PO)],
+    ['전파법', null, null, '전기통신사업법', null]);
+  eq('annexParentBase — 「X 시행령」·「X 시행규칙」·법률은 이름으로(위임 표 안 봄), 이름이 다른 대통령령·종류 괄호 없는 「…시행규칙」 이름은 위임 표로',
+    [RC.annexParentBase(R, {}), RC.annexParentBase(RU, {}), RC.annexParentBase(L, {}), RC.annexParentBase('방송통신위원회 직제(대통령령)(제1호)(20260101)', {}),
+     RC.annexParentBase('방송통신위원회 직제(대통령령)(제1호)(20260101)', { '방송통신위원회 직제': ['방송통신위원회의 설치 및 운영에 관한 법률'] }), RC.annexParentBase('어느 시행규칙(과학기술정보통신부고시)(제1호)(20260101)', {})],
+    ['전파법', '전파법', '전파법', null, '방송통신위원회의 설치 및 운영에 관한 법률', null]);
+  eq('annexParentTarget — 법 → 바탕, 영 → 바탕 시행령, 규칙 → 바탕 시행규칙', [RC.annexParentTarget('전파법', '법'), RC.annexParentTarget('전파법', '영'), RC.annexParentTarget('전파법', '규칙')], ['전파법', '전파법 시행령', '전파법 시행규칙']);
+  var tok = function (text, doc, base) { var g = RC.annexGradeWord(text, text.lastIndexOf('별표'), doc); return g ? RC.annexParentTextOk(text, g.at, g.word, base) : 'no-spot'; };
+  eq('annexParentTextOk ⓓ 약칭 홀로 — 영 [별표19]·법 시행령 별표1·규칙 별표 1·(규칙 별표1 → 통과', [tok('정원은 영 [별표19]에서 정한', N, '전파법'), tok('회선설비 보유사업자 : 법 시행령 별표1 제1호', TBN, '전기통신사업법'),
+    tok('직접 실시하려는 경우에는 규칙 별표 1의 유지보수', G, '정보통신공사업법'), tok('판단이 요청되는 업무(규칙 별표1의 기술인력', G, '정보보호산업의 진흥에 관한 법률')], [true, true, true, true]);
+  eq('annexParentTextOk ⓐ 이름을 적었고 풀린 바탕과 같음 → 통과(띄어쓰기·가운뎃점 차이 허용), ⓑ 다른 법령 이름 → 건너뜀',
+    [tok('다만, 전기통신사업법 시행령 별표1 제1호 바목', TBN, '전기통신사업법'), tok('정보통신기반 보호법 시행령 [별표1]에 따라', G, '정보통신기반 보호법'), tok('표시ㆍ광고의 공정화에 관한 법률 시행령 별표 1', G, '표시·광고의 공정화에 관한 법률'),
+     tok('정보통신망 이용촉진 및 정보보호 등에 관한 법률 시행령 별표 9', TBN, '전기통신사업법'), tok('방송법 시행령 별표 2', N, '전파법'), tok('종합유선방송법 시행령 별표 2', N, '방송법'), tok('사업법 시행령 별표 1', TBN, '전기통신사업법')],
+    [true, true, true, false, false, false, false]);
+  eq('annexParentTextOk ⓒ 지시 꼴 — 앞 60자 안 마지막 낫표 법령명의 바탕이 같을 때만, 낫표 이름이 없으면 건너뜀',
+    [tok('「전파법」 제11조제1항에 따른 대가의 산정은 같은 법 시행령 별표 3', N, '전파법'), tok('「방송법」 제9조에 따른 허가의 심사는 같은 법 시행령 별표 3', N, '전파법'), tok('위 조항에 따라 같은 법 시행령 별표 3', N, '전파법'),
+     tok('동법시행령 별표 3', N, '전파법'), tok('「전파법」에 따른 무선국은 동법 시행령 별표 3', N, '전파법'), tok('「소프트웨어 진흥법 시행규칙」 제11조에 따른 같은 규칙 별표4의 인증기관', G, '소프트웨어 진흥법'),
+     tok('같은 규칙 별표4의 인증기관', G, '소프트웨어 진흥법'), tok('｢방송법｣ 제9조와 해당 법 별표 1', R, '전파법'), tok('「전파법」 제9조와 같은 법 별표 1', R, '전파법')],
+    [true, false, false, false, true, true, false, false, true]);
+  eq('annexParentTextOk ⓓ 예외 — 「이·본」이 붙은 말·기관 규칙(방송통신위원회 규칙·대법원 규칙)은 건너뜀, 「범위 법」처럼 낱말의 일부는 지시 꼴이 아님',
+    [tok('이 법 별표 1', N, '전파법'), tok('본 영 별표 2', N, '전파법'), tok('이 법 시행령 별표 1', N, '전파법'), tok('방송통신위원회 규칙 별표 1', N, '전파법'), tok('대법원 규칙 별표 1', N, '전파법'), tok('적용 범위 법 별표 1', N, '전파법')],
+    [false, false, false, false, false, true]);
+  eq('annexParentTextOk ⓔ 앞에 이름 없는 「시행령 별표」 — 앞 60자 안에 다른 낫표 법령명이 있으면 건너뜀, 없거나 같으면 통과',
+    [tok('수수료는 시행령 별표 13에 따른다', N, '전파법'), tok('「방송법」 제9조에 따른 허가 및 시행령 별표 2', N, '전파법'), tok('「전파법」 제9조 및 그 시행령 별표 2', N, '전파법'), tok('「정보통신망」이라 한다. 시행령 별표 2', N, '전파법'),
+     tok('「전파법」 제9조 및 시행령 별표 2', N, '전파법'), tok('방송법 제9조제2항 및 시행령 별표 2', N, '전파법'), tok('공무원임용령 시행규칙 별표 1', N, '전파법')],
+    [false, false, true, false, true, false, false]);
+  eq('annexParentTextOk ⓓ 약칭이어도 앞 60자 안 낫표 법령명이 다르면 건너뜀(같으면·없으면 통과), ⓐ 이름 앞이 「구·종전의」면 건너뜀, ⓒ·ⓕ 당해·상기·현행·…의',
+    [tok('「방송법 시행령」(이하 "영"이라 한다) 제10조에 따른 영 별표 2', N, '전파법'), tok('「전파법 시행령」(이하 "영"이라 한다) 제117조에 따른 영 별표 19', N, '전파법'), tok('「방송법」(이하 "법"이라 한다) 제9조 및 법 시행령 별표 1', N, '전파법'),
+     tok('구 전기통신사업법 시행령 별표 1', TBN, '전기통신사업법'), tok('종전의 전파법 시행령 별표 3', N, '전파법'), tok('당해 영 별표 3', N, '전파법'), tok('상기 법 시행령 별표 3', N, '전파법'),
+     tok('현행 영 별표 3', N, '전파법'), tok('개정 전의 영 별표 3', N, '전파법'), tok('지방자치단체의 규칙 별표 1', N, '전파법'), tok('통신 영 별표 3', N, '전파법')],
+    [false, true, false, false, false, false, false, false, false, false, true]);
+  var spotN = function (text) { return RC.annexRefs([{ doc_name: N, article_no: '4조(x)', content: text }], true).filter(function (r) { return r.spot; }).length; };
+  eq('annexSpotClean — 낱말이 줄에 걸려 잘린 「운⏎영 [별표 2]」·12자 창 첫 글자로 읽힌 「시험방법 + 공백 11자」는 풀 자리가 아님(급 거르기는 종전대로 건너뜀), 보통 꼴은 자리',
+    [spotN('무선국 운\n영 [별표 2]에 따른다'), RC.annexWanted([{ doc_name: N, article_no: '4조(x)', content: '무선국 운\n영 [별표 2]에 따른다' }]).length, spotN('시험방법' + '           '.slice(0, 11) + '별표 1'), spotN('정원은 영 [별표19]에서 정한'), spotN('영 별표 3에 따른다')],
+    [0, 0, 0, 1, 1]);
+  eq('annexSpotSentence — 직전 「.」·줄바꿈 뒤부터 다음 「.」·줄바꿈 앞까지',
+    (function () { var tx = '최상위급 1명을 지정한다.2. 동일한 시설자에 속하는 지구국의 정원은 영 [별표19]에서 정한 정원의 1/3로 한다.3. 선박국은'; var a = tx.indexOf('영 ['); return RC.annexSpotSentence(tx, a, tx.indexOf(']') + 1); })(),
+    ' 동일한 시설자에 속하는 지구국의 정원은 영 [별표19]에서 정한 정원의 1/3로 한다');
+  eq('annexParentTextOk ⓒ·ⓔ 「동 시행령·같은 시행규칙·그 시행령」도 지시 꼴 — 낫표 이름의 바탕이 같을 때만, 「이 시행령」은 건너뜀',
+    [tok('「방송법」에 따른 허가는 동 시행령 별표 2', N, '전파법'), tok('동 시행령 별표 2', N, '전파법'), tok('「전파법」에 따른 대가는 같은 시행령 별표 3', N, '전파법'), tok('이 시행령 별표 2', N, '전파법'), tok('「방송법」 제9조 및 그 시행령 별표 2', N, '전파법')],
+    [false, false, true, false, false]);
+  eq('annexParentTextOk ⓕ 약칭이 아닌 꼴 — 이름의 끝(…에 관한 규칙·…을 위한 법)·다른/관계/종전의 법령은 건너뜀, 「구」로 끝나는 낱말(연구 영)은 아님',
+    [tok('전기통신설비의 기술기준에 관한 규칙 별표 1', G, '전파법'), tok('피해구제를 위한 법 별표 1', N, '전파법'), tok('다른 법 별표 1', N, '전파법'), tok('관계 법 시행령 별표 2', N, '전파법'), tok('종전의 영 별표 3에 따른다', N, '전파법'),
+     tok('구 영 별표 3', N, '전파법'), tok('기술 연구 영 별표 3', N, '전파법'), tok('과징금은 영 별표 6에 따른다', N, '전파법')],
+    [false, false, false, false, false, false, true, true]);
+  var mkR = function (deleg, docs, fail, hide) {
+    var calls = [];
+    return { calls: calls, r: {
+      delegParents: function (f) { calls.push('D:' + f.join(',')); if (fail === 'deleg') return Promise.reject(new Error('x')); return Promise.resolve(deleg); },
+      familyDocs: function (f) { calls.push('W:' + f.join(',')); if (fail === 'docs') return Promise.reject(new Error('x')); return Promise.resolve(docs.filter(function (d) { return f.indexOf(d.law_name) >= 0; })); },
+      hiddenDocs: function (d) { calls.push('H:' + d.length); if (fail === 'hidden') return Promise.reject(new Error('x')); return Promise.resolve(hide || []); } } };
+  };
+  var dN = [{ parent_law: '전파법 시행령', child_law: '무선종사자 자격·정원 배치기준 등에 관한 고시' }, { parent_law: '전파법', child_law: '무선종사자 자격·정원 배치기준 등에 관한 고시' }];
+  var wR = [{ law_name: '전파법 시행령', doc_name: Rold }, { law_name: '전파법 시행령', doc_name: R2 }, { law_name: '전파법', doc_name: L }];
+  var spotsOf = function (chunks) { return RC.annexRefs(chunks, true).filter(function (r) { return r.spot; }); };
+  var m1 = mkR(dN, wR);
+  eq('resolveParentAnnexes 고시 → 위임 표 1번 + 감시 표 1번, 현행 문서가 둘이면 시행일 늦은 쪽', [(await RC.resolveParentAnnexes(spotsOf([c4]), m1.r)).map(function (x) { return x && x.doc_name; }), m1.calls],
+    [[R2, R2], ['D:무선종사자 자격·정원 배치기준 등에 관한 고시', 'W:전파법 시행령', 'H:1']]);
+  var m2 = mkR([], wR);
+  eq('resolveParentAnnexes 시행규칙의 「영 별표」·시행령의 「법 별표」 → 이름으로(위임 표 조회 없음)', [(await RC.resolveParentAnnexes(spotsOf([{ doc_name: RU, article_no: '3조(x)', content: '영 별표 5와 법 별표 1' }, { doc_name: R, article_no: '9조(x)', content: '법 별표 1' }]), m2.r)).map(function (x) { return x && x.fam; }), m2.calls],
+    [['전파법 시행령', '전파법', '전파법'], ['W:전파법 시행령,전파법', 'H:2']]);
+  eq('resolveParentAnnexes 안 풂 — 부모 바탕이 둘·위임 행 없음·감시 표에 없음·감시 표 문서의 급이 다름(부모가 고시)·위임 조회 실패·감시 조회 실패·1,000행',
+    [(await RC.resolveParentAnnexes(spotsOf([c4]), mkR(dN.concat([{ parent_law: '방송법 시행령', child_law: '무선종사자 자격·정원 배치기준 등에 관한 고시' }]), wR).r))[0],
+     (await RC.resolveParentAnnexes(spotsOf([c4]), mkR([], wR).r))[0], (await RC.resolveParentAnnexes(spotsOf([c4]), mkR(dN, []).r))[0],
+     (await RC.resolveParentAnnexes(spotsOf([c4]), mkR(dN, [{ law_name: '전파법 시행령', doc_name: '전파법 시행령(과학기술정보통신부고시)(제1호)(20260101)' }]).r))[0],
+     (await RC.resolveParentAnnexes(spotsOf([c4]), mkR(dN, wR, 'deleg').r))[0], (await RC.resolveParentAnnexes(spotsOf([c4]), mkR(dN, wR, 'docs').r))[0],
+     (await RC.resolveParentAnnexes(spotsOf([c4]), mkR(Array.from({ length: 1000 }, function () { return dN[0]; }), wR).r))[0]],
+    [null, null, null, null, null, null, null]);
+  var noHid = mkR(dN, wR).r; delete noHid.hiddenDocs;
+  var eH = await RC.resolveParentAnnexes(spotsOf([c4]), mkR(dN, wR, 'hidden').r), eD = await RC.resolveParentAnnexes(spotsOf([c4]), mkR(dN, wR, 'deleg').r);
+  eq('resolveParentAnnexes 비공개 문서(#331 숨긴 법령)는 안 풂 — 비공개 목록에 든 문서·비공개 조회 실패·hiddenDocs 없음, 실패한 갈래는 errs에',
+    [(await RC.resolveParentAnnexes(spotsOf([c4]), mkR(dN, wR, null, [R2]).r))[0], (await RC.resolveParentAnnexes(spotsOf([c4]), mkR(dN, wR, null, [Rold]).r))[0].doc_name === R2, eH[0], eH.errs, (await RC.resolveParentAnnexes(spotsOf([c4]), noHid))[0], eD.errs,
+     (await RC.resolveParentAnnexes(spotsOf([c4]), mkR(Array.from({ length: 1000 }, function () { return dN[0]; }), wR).r)).errs, (await RC.resolveParentAnnexes(spotsOf([c4]), mkR(dN, wR).r)).errs],
+    [null, true, null, ['hidden'], null, ['deleg'], ['deleg_cap'], []]);
+  eq('resolveParentAnnexes 다른 문서의 위임 행은 안 섞음(자식이 그 문서인 행만)·글이 다른 법령을 가리키는 자리만 안 풂(같은 문서의 다른 자리는 풂)',
+    [(await RC.resolveParentAnnexes(spotsOf([c4]), mkR(dN.concat([{ parent_law: '방송법', child_law: '다른 고시' }]), wR).r))[0].fam,
+     (await RC.resolveParentAnnexes(spotsOf([{ doc_name: N, article_no: '5조(x)', content: '방송법 시행령 별표 2에 따른 방송국과 영 별표 19' }]), mkR(dN, wR).r)).map(function (x) { return x && x.fam; })],
+    ['전파법 시행령', [null, '전파법 시행령']]);
+  eq('annexViaNote — 근거 문서·조·낱말·번호·상위 법령(조 번호가 없으면 문서만)', [RC.annexViaNote({ doc_name: N, article_no: '4조(자격별 정원의 경감)', word: '영', no: '19' }, R2), RC.annexViaNote({ doc_name: N, article_no: '', word: '시행령', no: '1의2' }, R2)],
+    ['※ 이 별표는 「무선종사자 자격·정원 배치기준 등에 관한 고시」 제4조의 「영 별표 19」가 가리킨 전파법 시행령의 별표입니다.', '※ 이 별표는 「무선종사자 자격·정원 배치기준 등에 관한 고시」의 「시행령 별표 1의2」가 가리킨 전파법 시행령의 별표입니다.']);
+  // fetchAnnexUnits — 스위치·순서·상한
+  var hasP = {}; hasP[R2 + '|19'] = mkRows('19', 1); hasP[R2 + '|22'] = mkRows('22', 3); hasP[N + '|1'] = mkRows('1', 2); hasP[N + '|2'] = mkRows('2', 2); hasP[R2 + '|3'] = mkRows('3', 3);
+  var runP = async function (chunks, asked, res) {
+    var calls = [];
+    var units = await RC.fetchAnnexUnits(chunks, asked, function (d, no) { calls.push(d.split('(')[0] + '|' + no); var r = hasP[d + '|' + no]; return Promise.resolve(r ? r.slice().reverse() : []); }, '정원 경감', res);
+    return { units: units, calls: calls };
+  };
+  var m3 = mkR(dN, wR), p0 = await runP([c4], null, m3.r);
+  eq('fetchAnnexUnits parentAnnex 끔(기본) — 조회 함수를 줘도 종전 그대로(자기 별표 1·2), 위임·감시 조회 0, via·parentInfo 없음',
+    [p0.calls, p0.units.map(function (u) { return u.no + ':' + ('via' in u); }), m3.calls, 'parentInfo' in p0.units], [[NF + '|1', NF + '|2'], ['1:false', '2:false'], [], false]);
+  set({ parentAnnex: true });
+  var p1 = await runP([c4], null, mkR(dN, wR).r);
+  eq('fetchAnnexUnits parentAnnex 켬 — 고시 제4조의 「영 [별표19]」·「영 [별표22]」가 인용 자리 순으로 전파법 시행령 별표 19·22(재현 사례), 자기 별표 1·2는 뒤라 2칸 밖',
+    [p1.calls, p1.units.map(function (u) { return [u.doc_name === R2, u.no, u.asked, u.whole, u.via.word, u.via.doc_name === N, u.via.article_no.slice(0, 2), u.picked.length]; }), p1.units.parentInfo],
+    [['전파법 시행령|19', '전파법 시행령|22'], [[true, '19', false, false, '영', true, '4조', 1], [true, '22', false, false, '영', true, '4조', 3]],
+     { spots: 2, gated: 0, resolved: 2, merged: 0, loaded: 2, items: ['전파법 시행령|19←무선종사자 자격·정원 배치기준 등에 관한 고시 4조', '전파법 시행령|22←무선종사자 자격·정원 배치기준 등에 관한 고시 4조'], error: null }]);
+  var p2 = await runP([c4], null, null), p2b = await runP([c4], null, { delegParents: function () { return Promise.resolve(dN); } });
+  eq('fetchAnnexUnits parentAnnex 켬인데 조회 함수가 없거나 familyDocs가 없음 = 종전(사내 이식 전·/law)', [p2.units.map(function (u) { return u.no; }), p2b.units.map(function (u) { return u.no; }), 'parentInfo' in p2.units, (await runP([c4], null, noHid)).units.map(function (u) { return u.no; })], [['1', '2'], ['1', '2'], false, ['1', '2']]);
+  var p3 = await runP([c4], null, mkR([], wR).r);
+  eq('fetchAnnexUnits parentAnnex — 안 풀리면 지금처럼 건너뜀(자기 별표 1·2), 풀리지 않은 인용은 조회 횟수에 안 셈', [p3.calls, p3.units.map(function (u) { return u.no; }), p3.units.parentInfo], [[NF + '|1', NF + '|2'], ['1', '2'], { spots: 2, gated: 0, resolved: 0, merged: 0, loaded: 0, items: [], error: null }]);
+  var cOwnFirst = { doc_name: N, article_no: '3조(자격·정원 배치기준)', content: '배치기준은 [별표1]과 같다.' };
+  var p4 = await runP([cOwnFirst, c4], null, mkR(dN, wR).r);
+  eq('fetchAnnexUnits parentAnnex — 순서는 근거 순위 → 글 안 위치(앞 근거의 자기 별표 1 먼저, 그다음 제4조의 영 별표 19)', p4.units.map(function (u) { return u.doc_name.split('(')[0] + '|' + u.no; }), [NF + '|1', '전파법 시행령|19']);
+  var cR = { doc_name: R2, article_no: '117조(x)', content: '정원은 별표 19와 같다.' };
+  var p5 = await runP([cR, c4], null, mkR(dN, wR).r);
+  eq('fetchAnnexUnits parentAnnex — 같은 별표가 시행령 자기 인용으로 먼저 있으면 하나만(앞자리, via 없음)', p5.units.map(function (u) { return [u.no, !!u.via]; }), [['19', false], ['22', true]]);
+  var cR22 = { doc_name: R2, article_no: '118조(x)', content: '정원은 별표 22와 같다.' };
+  var p5b = await runP([c4, cR22], null, mkR(dN, wR).r);
+  eq('fetchAnnexUnits parentAnnex — 그 법령 자신의 조문이 **뒤에서** 같은 별표를 가리키면 자리는 풀린 인용의 앞자리, 표시(via·안내 줄)는 없음(merged 1): 19(풀림·표시) → 22(표시 없음)',
+    [p5b.calls, p5b.units.map(function (u) { return [u.doc_name.split('(')[0], u.no, !!u.via]; }), p5b.units.parentInfo.merged, p5b.units.parentInfo.loaded], [['전파법 시행령|19', '전파법 시행령|22'], [['전파법 시행령', '19', true], ['전파법 시행령', '22', false]], 1, 1]);
+  set({ parentAnnex: true, parentTop: 1 });
+  var p5c = await runP([cOwnFirst, c4], null, mkR(dN, wR).r), p5d = await runP([c4, cOwnFirst], null, mkR(dN, wR).r);
+  eq('fetchAnnexUnits parentTop 1 — 근거 목록 첫 조각의 인용만 푼다(둘째 조각의 「영 별표」는 문턱에 걸림 → 자기 별표 1·2), 첫 조각이면 풂',
+    [p5c.units.map(function (u) { return u.no; }), p5c.units.parentInfo.gated, p5d.units.map(function (u) { return u.no; }), p5d.units.parentInfo.gated], [['1', '2'], 2, ['19', '22'], 0]);
+  set({ parentAnnex: true, parentMinHits: 2 });
+  var cK = { doc_name: N, article_no: '4조(x)', content: '지구국의 무선종사자 정원은 영 [별표19]의 기준에서 경감한다. 방송국은 영 [별표22]에 따른다. 그 밖의 무선국은 [별표1] 및 [별표2]와 같다.' };
+  var runQ = async function (q) { var m = mkR(dN, wR); var u = await RC.fetchAnnexUnits([cK], null, function (d, no) { var r = hasP[d + '|' + no]; return Promise.resolve(r || []); }, q, m.r); return [u.map(function (y) { return y.no; }), u.parentInfo ? u.parentInfo.gated : null, m.calls.length]; };
+  eq('fetchAnnexUnits parentMinHits 2 — 인용 문장에 질문 키워드 min(2, 키워드 수)개: 지구국·정원 질문은 별표 19만(22 문장엔 정원뿐) → 19 + 자기 1, 무관한 질문·키워드 없는 질문은 안 풂(조회 0)',
+    [await runQ('지구국 무선종사자 정원'), await runQ('회계분리 의무 근거'), await runQ('알려줘')], [[['19', '1'], 1, 3], [['1', '2'], 2, 0], [['1', '2'], 2, 0]]);
+  set({ parentAnnex: true, parentMinHits: 2, parentHitUnit: 'chunk' });
+  eq('fetchAnnexUnits parentHitUnit chunk — 조각 전체에서 센다(같은 조각의 두 인용이 함께 통과), 무관한 질문은 여전히 안 풂', [await runQ('지구국 무선종사자 정원'), await runQ('회계분리 의무 근거')], [[['19', '22'], 0, 3], [['1', '2'], 2, 0]]);
+  set({ parentAnnex: true });
+  var p6 = await runP([c4], [{ doc_name: R2, no: '3' }], mkR(dN, wR).r);
+  eq('fetchAnnexUnits parentAnnex — 질문이 지목한 별표(#335)가 여전히 첫 자리', p6.units.map(function (u) { return [u.no, u.asked, !!u.via]; }), [['3', true, false], ['19', false, true]]);
+  var hasKeep = hasP[R2 + '|19']; delete hasP[R2 + '|19'];
+  var p7 = await runP([c4], null, mkR(dN, wR).r);
+  eq('fetchAnnexUnits parentAnnex — 상위 법령에 그 번호 별표 조각이 없으면 다른 빈 별표처럼 건너뜀(maxTries 안에서 셈)', [p7.calls, p7.units.map(function (u) { return u.no; }), p7.units.parentInfo.loaded], [['전파법 시행령|19', '전파법 시행령|22', NF + '|1'], ['22', '1'], 1]);
+  hasP[R2 + '|19'] = hasKeep;
+  var many = { doc_name: N, article_no: '9조(x)', content: '영 별표 31, 영 별표 32, 영 별표 33, 영 별표 34, 영 별표 35, 영 별표 36, 영 별표 19' };
+  var p8 = await runP([many], null, mkR(dN, wR).r);
+  eq('fetchAnnexUnits parentAnnex — 조회는 여전히 maxTries(6)개까지(상위 별표 후보도 한 번씩 셈)', [p8.calls.length, p8.units.length, p8.units.parentInfo], [6, 0, { spots: 7, gated: 0, resolved: 7, merged: 0, loaded: 0, items: [], error: null }]);
+  set({ parentAnnex: true, whole: true });
+  var hasW = {}; hasW[R2 + '|17'] = mkRows('17', 15);
+  var runW = async function (chunks) { return RC.fetchAnnexUnits(chunks, null, function (d, no) { return Promise.resolve(hasW[d + '|' + no] || []); }, '종사범위', mkR(dN, wR).r); };
+  var w1 = await runW([{ doc_name: N, article_no: '5조(x)', content: '종사범위는 영 별표 17과 같다.' }]);
+  var w1b = await RC.fetchAnnexWhole({ rag: [{ doc_name: R2, article_no: '115조(x)', content: '종사범위는 별표 17과 같다.' }] }, w1, null, function () { return Promise.resolve([]); });
+  eq('fetchAnnexUnits parentAnnex + whole — 상위 법령 별표는 통째 대상이 아님(6조각)', [w1.map(function (u) { return [u.no, u.whole, u.picked.length, !!u.via]; }), w1b.whole, w1b.units === w1], [[['17', false, 6, true]], null, true]);
+  set({ parentAnnex: true, gradeGuard: false });
+  var p9 = await runP([c4], null, mkR(dN, wR).r);
+  eq('fetchAnnexUnits parentAnnex는 gradeGuard가 켜져 있을 때만 — 끄면 종전(#343 이전) 그대로', [p9.units.map(function (u) { return u.no; }), 'parentInfo' in p9.units], [['1', '2'], false]);
   set();
   eq('ANNEX_OPTS 시험 뒤 기본값으로 되돌림', JSON.parse(JSON.stringify(RC.ANNEX_OPTS)), keep);
 })();
@@ -1142,7 +1385,7 @@ var enforceTests = (async function () {
     [['deleg:50조', 'enforce:52조:' + TELF + ':50조'], ['52조:2조']]);
   ok('fetchAddOns 폴백 꼬리 재판정 — 「위 전기통신사업법 제50조을(를) 위반한 …」, 「원문은 이 자료에 없음」 없음',
     ru.text.indexOf('[조치 1] ' + TEL + ' 52조(금지행위에 대한 조치) — 위 전기통신사업법 제50조을(를) 위반한 행위에 대한 조치 조문\n') >= 0 && ru.text.indexOf('원문은 이 자료에 없음') < 0, ru.text);
-  var ruT = RC.trimAddOns(ru, 52500 - ru.text.length + 10);
+  var ruT = RC.trimAddOns(ru, RC.ADDON_OPTS.maxTotalChars - ru.text.length + 10);
   ok('trimAddOns — 상한에서 집행이 먼저 빠지고 남은 칸은 위임 50조', ruT.enforce === 0 && ruT.items.some(function (x) { return x.sec === 'deleg' && x.key === '50조'; }), JSON.stringify(ruT.items));
 })();
 
@@ -1714,8 +1957,8 @@ var wholeArticleTests = (async function () {
   eq('charPrefix 3,500자 → 4조각(800×4=3,200, 5조각은 4,000), 상한 100자여도 첫 조각 하나', [CVw.charPrefix(rows, 3500).length, CVw.charPrefix(rows, 100).length, CVw.charPrefix(rows, 1e9).length], [4, 1, 6]);
   eq('addonUse — charsPerArticle 0이면 종전 앞 chunksPerArticle조각(바이트 같음), 켜면 글자 상한', [
     RC.addonUse(rows, { chunksPerArticle: 2, charsPerArticle: 0 }).length, RC.addonUse(rows, { chunksPerArticle: 2, charsPerArticle: 3500 }).length], [2, 4]);
-  eq('조 통째 후보는 꺼 둠 — 다섯 상수의 charsPerArticle 0, 예산·상한 종전 값', [RC.EXPAND_OPTS.charsPerArticle, RC.DELEG_OPTS.charsPerArticle, RC.XREF_OPTS.charsPerArticle, RC.APPLY_OPTS.charsPerArticle, RC.ENFORCE_OPTS.charsPerArticle,
-    RC.ADDON_OPTS.budgetChars, RC.ADDON_OPTS.maxTotalChars, RC.DELEG_OPTS.maxChars, RC.APPLY_OPTS.maxChars, RC.ENFORCE_OPTS.maxChars], [0, 0, 0, 0, 0, 12000, 52500, 9000, 6000, 5000]);
+  eq('조 통째 후보는 꺼 둠 — 다섯 상수의 charsPerArticle 0, 예산·칸별 상한 종전 값(전체 상한만 70,000 — #343-보론 12-11)', [RC.EXPAND_OPTS.charsPerArticle, RC.DELEG_OPTS.charsPerArticle, RC.XREF_OPTS.charsPerArticle, RC.APPLY_OPTS.charsPerArticle, RC.ENFORCE_OPTS.charsPerArticle,
+    RC.ADDON_OPTS.budgetChars, RC.ADDON_OPTS.maxTotalChars, RC.DELEG_OPTS.maxChars, RC.APPLY_OPTS.maxChars, RC.ENFORCE_OPTS.maxChars], [0, 0, 0, 0, 0, 12000, 70000, 9000, 6000, 5000]);
   eq('ARTICLE_CHARS_CANDIDATE — 사내 설계 1-ⓒ 값(3,500·1.5배·20,000·70,000)', RC.ARTICLE_CHARS_CANDIDATE, {
     EXPAND_OPTS: { charsPerArticle: 3500 }, DELEG_OPTS: { charsPerArticle: 3500, maxChars: 13500 }, XREF_OPTS: { charsPerArticle: 3500 },
     APPLY_OPTS: { charsPerArticle: 3500, maxChars: 9000 }, ENFORCE_OPTS: { charsPerArticle: 3500, maxChars: 7500 }, ADDON_OPTS: { budgetChars: 20000, maxTotalChars: 70000 } });

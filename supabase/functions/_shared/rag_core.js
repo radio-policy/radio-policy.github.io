@@ -531,11 +531,28 @@
   //                   덧붙이기 별표 칸(fetchAddOns)도 첫 후보가 비면 다음 후보를 본다(addonTries).
   //    · gradeGuard — 「별표」 바로 앞 낱말이 법·영·시행령·시행규칙이고 그 급이 조문이 든 문서의 급(법률/대통령령/부령·총리령/그 밖)과 다르면
   //                   자기 문서의 별표로 읽지 않는다(annexOtherGrade — 약관 별표 ⓓ와 같은 종류의 건너뛰기). 그 별표를 상위 법령에서 찾아 싣지는 않는다.
-  //  B(꺼 둠 — 운영자 결정 전, 지침 「별표당 6청크」 상한을 푸는 일): whole — 근거 조문이 「별표 N과 같다」(내용 전부를 별표에 넘긴 조 — 전파법 시행령
-  //    제115조 「…종사범위는 별표 17과 같다」)이고 그 별표가 wholeMaxChunks조각·wholeMaxChars자 이하면 6조각으로 줄이지 않고 전부 싣는다. 질문당
-  //    wholeMaxUnits개, 별표 동반 2칸에서만(덧붙이기 별표 칸은 12,000자 예산 안이라 그대로 6조각).
+  //  B(켬 — 운영자 결정 2026-12-11, 전체 상한 70,000과 함께 — ADDON_OPTS 설명; 지침 「별표당 6청크」 상한을 여기서만 푼다): whole — 별표 하나를 6조각으로 줄이지 않고 전부 싣는다. 12-08의 좁은 꼴(별표 동반 2칸에
+  //    든 것만)을 12-10 사내 꼴로 넓혔다(규칙은 아래 fetchAnnexWhole, 측정 local_docs/별표싣기_결함_261208/통째싣기_사내꼴_결과_261210.md).
+  //    대상 = 질문이 지목한 별표(#335) → 근거 순위순 「별표 N과 같다」(내용 전부를 별표에 넘긴 조 — 전파법 시행령 제115조 「…종사범위는 별표 17과 같다」)가
+  //    가리킨 자기 문서 별표 가운데 wholeMaxChunks조각·wholeMaxChars자 이하인 첫 것, 질문당 wholeMaxUnits개. 별표 동반 2칸에 이미 들었으면 그 자리에서 전부,
+  //    2칸 밖이면 같은 구역에 따로 한 칸, 덧붙이기 별표 칸과 같은 별표면 그 칸을 비우고 전부. 통째 별표는 전체 상한(trimAddOns)에서 덜리지 않는다.
+  //    넓힌 네 가지는 따로 끄고 켠다(기본 = 사내 꼴): wholeAsked 지목 별표도 대상 · wholeOwn 2칸 밖 별표에 따로 한 칸 · wholeAddon 덧붙이기 별표 칸과 같은 별표도 ·
+  //    wholeGround 어느 조문의 인용을 보나 — 'fill'(사내: 상한 구제·덧붙인 조문의 인용은 이미 실린 별표를 채울 때만) | 'base'(근거 조문만) | 'all'(좁히기 전).
+  //    wholeSkipFull = 이미 다 실린 별표(6조각 이하)는 건너뛰고 다음 후보(사내는 접음 — 무관만 늘어났다, 기본 false).
+  //    12-08의 좁은 꼴 = { wholeAsked: false, wholeOwn: false, wholeAddon: false, wholeGround: 'base', wholeSkipFull: true }.
+  //    켠 근거(12-11, AI 0): 계기 꼴(전파법 시행령 별표 17) 다섯 꼴 6 → 15조각, 만든 재현 질문을 뺀 고유 215문항 중 별표가 실제로 는 47문항(평균 +4,161자) 눈가림 채점 꼭 12·보조 19·무관 16 —
+  //    무관 16은 떠내려온 근거의 별표가 통째로 길어지는 것이라 상한과 무관하게 남는다(1주 뒤 실제 답 확인). 통째만 끄기 = whole false(전체 상한은 그대로 둬도 된다).
+  //  ⓑ′(꺼 둠 — 운영자 결정 전, 2026-12-10): parentAnnex — gradeGuard가 건너뛴 인용(고시의 「영 [별표19]」)을 상위 법령 하나로 풀어 그 법령의 그 번호
+  //    별표를 **인용이 적힌 그 자리**의 후보로 넣는다(resolveParentAnnexes — 이름 유도 또는 위임 표의 부모 바탕 법률이 하나일 때만, 감시 표의 현행 문서 급이
+  //    낱말의 급과 같을 때만, 글이 다른 법령을 가리키면 안 푼다). 호출 쪽이 조회 함수(resolvers)를 넘길 때만 돈다 — 안 넘기면 켜도 종전 그대로.
+  //    2칸·maxTries·6조각 상한은 그대로, 통째(whole) 대상 아님, 덧붙이기 별표 칸·/law에는 넓히지 않았다. 설계·측정 local_docs/별표싣기_결함_261208/상위별표_설계와_측정_261210.md
   //  ⚠️ 사내판이 1:1로 옮긴다 — 값·규칙을 바꾸기 전에 사내판에 알린다. 끄기: skipEmpty·gradeGuard를 false로(종전 바이트) + 캐시 번호 + telegram-webhook 재배포.
-  const ANNEX_OPTS = { skipEmpty: true, maxTries: 6, addonTries: 3, gradeGuard: true, whole: false, wholeMaxChunks: 20, wholeMaxChars: 16000, wholeMaxUnits: 1 };
+  //  parentTop·parentMinHits(허점 점검 12-10 — 떠내려온 근거의 상위 별표가 빈 칸을 채우는 것을 좁히는 문턱, 둘 다 0 = 문턱 없음):
+  //   parentTop N = 근거 목록의 앞 N개 조각에 적힌 인용만(표 머리 보충의 「검색 상위 5위 안」과 같은 생각),
+  //   parentMinHits N = 인용이 적힌 문장에 질문 키워드(applyKeywords)가 min(N, 키워드 수)개 이상(L9 준용의 minHits와 같은 규칙 — 키워드가 없으면 안 푼다).
+  //   parentHitUnit 'sent'(그 문장) | 'chunk'(그 조각 전체 — 호·목으로 나뉜 조문은 머리 문장에 낱말이 있다).
+  const ANNEX_OPTS = { skipEmpty: true, maxTries: 6, addonTries: 3, gradeGuard: true, whole: true, wholeMaxChunks: 20, wholeMaxChars: 16000, wholeMaxUnits: 1,
+    wholeAsked: true, wholeOwn: true, wholeAddon: true, wholeGround: 'fill', wholeSkipFull: false, parentAnnex: false, parentTop: 0, parentMinHits: 0, parentHitUnit: 'sent' };
   // 국회 발언 희소어 상한 — assembly_speeches 약 1,100건 기준(≈4%)
   const ASM_RARE_MAX = 40;
 
@@ -959,7 +976,7 @@
   const XREF_OPTS = { max: 3, minBases: 2, chunksPerArticle: 2, charsPerArticle: 0, spare: 2 };
   // spillMax = L1′ 상한 구제 칸, budgetChars = 상한 구제분을 먼저 세고 fillOrder 순(down = L7 아래, up = L7 위, xref = L3′, neighbor = L4,
   // annex = 덧붙인 조문이 가리킨 별표 따로 1칸)으로 채워 이 글자 수에서 끊는다(≈ +11K 토큰), maxTotalChars = 참조 자료 전체 상한(설계 §6
-  // 「최대 48K 토큰」 × 실측 1.094자/토큰 ≈ 52,500자) — 넘으면 trimAddOns가 덧붙인 것만 덜어 낸다. annex = 별표 칸을 쓰나(2차 — 1차는
+  // 「최대 48K 토큰」 × 실측 1.094자/토큰 ≈ 52,500자, 12-11 운영자 결정으로 70,000자 — 아래) — 넘으면 trimAddOns가 덧붙인 것만 덜어 낸다. annex = 별표 칸을 쓰나(2차 — 1차는
   // 종전 별표 2칸의 빈자리에 예산 밖으로 붙어 문항별 최대 +9.8K자였다).
   // fillOrder는 개발 20문항 무료 측정(10-06)으로 골랐다 — 별표를 위임 바로 뒤에 둬야 q03 시행령 별표 4(5,083자)·q08 시행령 별표 13(4,287자)이
   // 예산에 들어온다(맨 뒤면 같은 고시·공통 인용이 예산을 먼저 써 37/51, 이 순서 39/51). 대가로 참조 자료 평균이 1차보다 +1.8K자(재검토 한도
@@ -972,10 +989,15 @@
   // 근거 2곳·5곳이 가리킨 공통 인용 정답(위치정보법 21조·전파법 10조)을 밀어냈다 — 여러 근거의 합의가 근거 하나의 준용보다 믿을 만하다).
   // 같은 고시(neighbor)는 준용으로 고른 조를 남은 조에서 빼고 받으므로 기본 순서에서 apply 뒤에 있어야 한다(앞에 두면 공유가 안 돈다 — 설계 D6).
   // enforce = 집행 조문(#337, 아래 ENFORCE_* 설명): 따로 몫이라 맨 뒤 — 앞 칸들의 바이트가 그대로다.
-  const ADDON_OPTS = { spillMax: 2, budgetChars: 12000, maxTotalChars: 52500, dashboardExtraChars: 8000, annex: true,
+  // maxTotalChars 52,500 → 70,000(#343-보론, 2026-12-11 운영자 결정 — 사내판과 같은 값): 별표 통째(ANNEX_OPTS.whole)는 전체 상한에서 덜리지 않아
+  // 52,500자에서는 그 글만큼 덧붙인 조문이 밀려났다(12세트 334회·AI 0 — 정답 149 → 148, 밀려난 덧붙이기 52). 상한별 같은 시각 끔/켬 쌍: 60,000 = 정답 잃음 0·
+  // 밀려남 5, 65,000·70,000 = 둘 다 0(정답 잃음이 0이 되는 가장 낮은 값 54,500). 상한만 올려도 덜리던 덧붙이기 34개가 돌아오고 대시보드 조건(+8,000) 정답
+  // 36 → 39/51. 실제 질문 110개 평균 +339자(상한만)·+1,037자(통째까지), 최대 64,570 → 70,462자. 답 품질 희석은 재지 않았다(유료) — 되돌리기 =
+  // maxTotalChars 52500 + ANNEX_OPTS.whole false(둘을 함께 — 통째만 남기면 위 밀려남이 돌아온다). 기록 local_docs/별표싣기_결함_261208/상한재측정_결과_261211.md
+  const ADDON_OPTS = { spillMax: 2, budgetChars: 12000, maxTotalChars: 70000, dashboardExtraChars: 8000, annex: true,
     fillOrder: ['down', 'up', 'annex', 'xref', 'apply', 'neighbor', 'enforce'] };
   // 조 통째(#338, 2026-11-08 — 사내 설계 발췌 1-ⓒ, 꺼 둠): 덧붙이기 칸 넷(위임·공통 인용·준용·집행)과 통째 보강(EXPAND_OPTS)을 「조당 앞 2조각(통째 보강 4조각)」에서
-  // 「조당 3,500자」로 바꾸고, 늘어난 글만큼 칸별 상한 1.5배·덧붙이기 예산 20,000·전체 상한 70,000(대시보드 +8,000 그대로)으로 올리는 후보 조합. wholeChars 6,000은 그대로.
+  // 「조당 3,500자」로 바꾸고, 늘어난 글만큼 칸별 상한 1.5배·덧붙이기 예산 20,000·전체 상한 70,000(대시보드 +8,000 그대로)으로 올리는 후보 조합(전체 상한 70,000만은 #343-보론으로 기본값이 됐다 — 12-11 운영자 결정). wholeChars 6,000은 그대로.
   // 켜는 법 = 아래 값을 각 상수에 옮겨 적고(사내판과 같은 값) **verify-citations/index.ts의 EXPAND_OPTS 사본에도 charsPerArticle을 같은 값으로**(대시보드 판정기가
   // 통째 보강을 다시 한다 — 빠뜨리면 판정 원문이 모델이 본 것보다 짧아진다) + index.html 버스터 + telegram-webhook·verify-citations 재배포. 하네스로는 --core-opts에 이 JSON을 그대로 준다.
   // 켤지는 외부 dev 눈가림 A/B(사내 설계 3절 기준)로 운영자가 정한다 — 그 전에는 0(끔)이라 종전과 바이트 같다.
@@ -1277,16 +1299,23 @@
   // 빼고, 「다른 법령」 별표 N은 건너뛰고, 문서|번호 첫 자리만. 반환 [{doc_name, no}] 입력 순.
   // 사업자 이용약관(#312-보론 ⓓ)의 인용은 건너뛴다 — 약관 별표는 미등록이라 칸만 먹는다(각 파일 buildAnnexContext와 같은 규칙).
   // 급이 다른 법령 낱말 바로 뒤의 별표(ANNEX_OPTS.gradeGuard, 2026-12-08)는 건너뛴다 — 고시의 「영 [별표19]」는 시행령의 별표다(annexOtherGrade).
-  function annexWanted(chunks) {
+  function annexWanted(chunks) { return annexRefs(chunks, false); }
+  // withSpots(ⓑ′ — ANNEX_OPTS.parentAnnex)면 급 거르기에 걸린 인용도 그 자리에 { doc_name(근거 문서), no, spot } 으로 남긴다(풀기 전이라 중복을 빼지 않는다 —
+  // 같은 번호라도 자리마다 앞 글이 달라 풀리는 자리와 안 풀리는 자리가 갈린다). false면 종전 annexWanted와 같다.
+  function annexRefs(chunks, withSpots) {
     const out = [], seen = {};
-    (chunks || []).forEach(function (c) {
+    (chunks || []).forEach(function (c, ci) {
       if (!c || /^(별표|별지)/.test(c.article_no || '') || isYakDoc(c.doc_name)) return;
       const re = new RegExp(ANNEX_IN_TEXT_RE.source, 'g');
       const text = String(c.content || '');
       let m;
       while ((m = re.exec(text))) {
         if (m[1]) continue;
-        if (ANNEX_OPTS.gradeGuard && annexOtherGrade(text, m.index, c.doc_name)) continue;
+        const gw = ANNEX_OPTS.gradeGuard ? annexGradeWord(text, m.index, c.doc_name) : null;
+        if (gw) {
+          if (withSpots && annexSpotClean(text, m.index, gw)) out.push({ doc_name: c.doc_name, no: m[2], spot: { word: gw.word, grade: gw.grade, at: gw.at, end: m.index + m[0].length, text: text, article_no: c.article_no || '', rank: ci } });
+          continue;
+        }
         const k = c.doc_name + '|' + m[2];
         if (seen[k]) continue;
         seen[k] = 1;
@@ -1304,14 +1333,166 @@
   // 급이 같으면(시행령 안의 「이 영 별표 3」·시행규칙 안의 「이 규칙 별표 2」) 종전대로 자기 별표로 읽는다. 종류 괄호가 없는 문서(보도자료·회의록)는
   // 「그 밖」 급이라 건너뛴다(그런 문서엔 별표 조각이 없다 — 12-08 실DB). 룩비하인드는 쓰지 않는다(옛 Safari) — 앞 12자를 잘라 끝에 맞춘다.
   const ANNEX_GRADE_WORD_RE = /(?:(?:^|[^가-힣A-Za-z0-9])(법|영|규칙)|(시행령|시행규칙))\s*[\[(〔<]?\s*$/;
-  function annexOtherGrade(text, idx, docName) {
-    const m = ANNEX_GRADE_WORD_RE.exec(String(text || '').slice(Math.max(0, idx - 12), idx));
-    if (!m) return false;
+  function annexOtherGrade(text, idx, docName) { return !!annexGradeWord(text, idx, docName); }
+  // 위와 같은 판정에 낱말·급·낱말이 시작하는 자리(at)를 함께 — ⓑ′(상위 법령 별표 풀기)가 쓴다. 급이 같거나 낱말이 없으면 null.
+  function annexGradeWord(text, idx, docName) {
+    const from = Math.max(0, idx - 12);
+    const m = ANNEX_GRADE_WORD_RE.exec(String(text || '').slice(from, idx));
+    if (!m) return null;
     const w = m[1] || m[2];
-    if (w === '규칙' && /규칙$/.test(String(docName || '').split('(')[0].trim())) return false;
-    return (w === '법' ? '법' : (w === '시행규칙' || w === '규칙') ? '규칙' : '영') !== docGrade(docName);
+    if (w === '규칙' && /규칙$/.test(String(docName || '').split('(')[0].trim())) return null;
+    const g = w === '법' ? '법' : (w === '시행규칙' || w === '규칙') ? '규칙' : '영';
+    if (g === docGrade(docName)) return null;
+    return { word: w, grade: g, at: from + m.index + m[0].indexOf(w) };
   }
-  // 「별표 N과 같다」 — 내용 전부를 그 별표에 넘긴 조문이 가리킨 별표의 열쇠 「문서명|번호」 집합(ANNEX_OPTS.whole의 대상). 거르는 규칙은 annexWanted와 같다.
+  // ── ⓑ′ 상위 법령 별표 풀기(ANNEX_OPTS.parentAnnex, 2026-12-10 — 꺼 둠) ──
+  // 급 거르기에 걸린 인용(spot)을 상위 법령 하나로 푼다. 하나로 안 정해지면 null(건너뜀 — 지금과 같다).
+  //  D1 바탕 법률: 문서 이름이 「X 시행령」·「X 시행규칙」(급도 그러함)이면 X, 문서가 법률이면 그 이름, 그 밖(고시·훈령·이름이 다른 영·규칙)은 위임 표에서
+  //     그 문서가 자식인 **모든 행**의 부모 법령군에서 「시행령·시행규칙」 꼬리를 뗀 이름이 정확히 하나일 때 그것(parentsOf[법령군] = 부모 법령군 목록).
+  //     조 단위 행만 보지 않는다 — 「영」은 문서 전체에 하나로 정의된 약칭인데 조 단위 행은 그 조를 위임한 다른 법령군을 가리킬 수 있다.
+  //     실DB(12-10): 풀리는 48자리, 문서 스스로 적은 약칭 정의(「○○법 시행령」(이하 "영"이라 한다))와 어긋남 0/73쌍.
+  //  대상 이름: 법 → 바탕, 영 → 바탕 + ' 시행령', 규칙 → 바탕 + ' 시행규칙'. 현행 문서·급 확인(D2)은 resolveParentAnnexes가 감시 표로 한다.
+  function annexParentBase(docName, parentsOf) {
+    const f = famOf(docName), own = docGrade(docName);
+    const m = /^(.+?)\s*시행(?:령|규칙)$/.exec(f);
+    if (m && (own === '영' || own === '규칙')) return m[1];
+    if (own === '법') return f;
+    const bases = [];
+    ((parentsOf || {})[f] || []).forEach(function (p) { const b = String(p || '').replace(/\s*시행(?:령|규칙)$/, '').trim(); if (b && bases.indexOf(b) === -1) bases.push(b); });
+    return bases.length === 1 ? bases[0] : null;
+  }
+  function annexParentTarget(base, grade) { return grade === '법' ? base : base + (grade === '영' ? ' 시행령' : ' 시행규칙'); }
+  // D3 — 그 자리의 글이 다른 법령을 가리키면 풀지 않는다. at = 급 낱말이 시작하는 자리, base = 풀린 바탕 법률. (허점 점검 12-10 반영 — 모자라면 안 푸는 쪽)
+  //  ⓐ 낱말 앞이 바탕 법률 이름으로 끝남(「전기통신사업법 시행령 별표1」) → 통과. 이름 앞이 「구·종전의·개정 전의·폐지 전의」면 건너뜀(옛 판)
+  //  ⓑ 다른 「…법·법률」 이름으로 끝남 → 건너뜀
+  //  ⓒ 지시 꼴(같은·동·해당·당해·상기·위·그 + 법/영/규칙/시행령/시행규칙 — 「같은 법 시행령」·「동법 시행령」·「같은 규칙 별표」·「그 시행령」)
+  //     → 앞 60자 안 마지막 낫표 법령명의 바탕이 같을 때만. 「이·본」이 붙으면(자기 문서를 가리키는 말) 건너뜀
+  //  ⓓ 약칭 홀로(「영 별표」·「법 시행령 별표」·「규칙 별표」) → 통과. 다만 앞 60자 안 마지막 낫표 법령명의 바탕이 **다르면** 건너뜀
+  //     (「「방송법 시행령」(이하 "영"이라 한다) … 영 별표 2」), 「규칙」 앞이 기관 이름(「방송통신위원회 규칙」·「대법원 규칙」)이면 건너뜀
+  //  ⓔ 앞에 이름이 없는 「시행령 별표」·「시행규칙 별표」 → 앞 60자 안 낫표 법령명의 바탕이 **같을 때만**(낫표 이름이 없으면 건너뜀 — 「방송법 제9조 및 시행령 별표 2」)
+  //  ⓕ 약칭이 아니라 다른 이름·다른 판의 끝인 꼴 → 건너뜀: 「…에 관한/대한/위한 규칙 별표」, 「…의 영 별표」(지방자치단체의·개정 전의·종전의),
+  //     다른·타·관계·관련·개별·각·종전·구·현행·개정·신 + 법/영/규칙
+  // 현행 KB의 풀리는 자리는 전부 ⓓ(약칭)·ⓐ(이름) 꼴이다(12-10 — ⓑ·ⓒ·ⓔ·ⓕ에 걸리는 자리 0). 룩비하인드는 쓰지 않는다(옛 Safari).
+  const ANNEX_QUOTED_LAW_RE = /[「｢]([^」｣]{2,60})[」｣]/g;
+  const ANNEX_ORG_RULE_RE = /(?:위원회|법원|국회|재판소|감사원|의회)\s*$/;
+  const ANNEX_B = '(?:^|[^가-힣A-Za-z0-9])';
+  const ANNEX_DEMO = '(?:같은|동|해당|당해|상기|위|그)';
+  const ANNEX_DEMO_RE = new RegExp(ANNEX_B + ANNEX_DEMO + '$'), ANNEX_SELF_RE = new RegExp(ANNEX_B + '(?:이|본)$');
+  const ANNEX_DEMO_LAW_RE = new RegExp(ANNEX_B + ANNEX_DEMO + '\\s*법$'), ANNEX_SELF_LAW_RE = new RegExp(ANNEX_B + '(?:이|본)\\s*법$'), ANNEX_BARE_LAW_RE = new RegExp(ANNEX_B + '법$');
+  const ANNEX_NOT_ABBR_RE = /(?:관한|대한|위한|[가-힣]의|(?:^|[^가-힣A-Za-z0-9])(?:다른|타|관계|관련|개별|각|종전|구|현행|개정|신))$/;
+  const ANNEX_OLD_NAME_RE = /(?:^|[^가-힣A-Za-z0-9])(?:구|종전의|종전|개정\s*전의|폐지\s*전의)$/;
+  function annexParentTextOk(text, at, word, base) {
+    const pre = String(text || '').slice(Math.max(0, at - 60), at);
+    const nz = function (x) { return String(x || '').replace(/[\s·ㆍ・]/g, ''); };
+    const nb = nz(base);
+    if (!nb) return false;
+    let lastQ = null, m;
+    const re = new RegExp(ANNEX_QUOTED_LAW_RE.source, 'g');
+    while ((m = re.exec(pre))) { const q = m[1].trim(); if (/(?:법|법률|령|규칙)$/.test(q)) lastQ = q; }
+    const qOk = lastQ == null ? null : nz(lastQ.replace(/\s*시행(?:령|규칙)$/, '')) === nb;
+    const t = pre.replace(/[\s\[(〔<]+$/, '');
+    const abbr = function (head) {   // 약칭·지시 꼴 공통(head = 급 낱말 바로 앞 글)
+      if (ANNEX_SELF_RE.test(head)) return false;
+      if (ANNEX_DEMO_RE.test(head)) return qOk === true;   // ⓒ
+      if (ANNEX_NOT_ABBR_RE.test(head)) return false;      // ⓕ
+      return null;
+    };
+    if (word === '시행령' || word === '시행규칙') {
+      if (/(?:법|법률)$/.test(t)) {
+        if (ANNEX_SELF_LAW_RE.test(t)) return false;
+        if (ANNEX_DEMO_LAW_RE.test(t)) return qOk === true;   // ⓒ 「같은 법 시행령」·「동법 시행령」
+        if (ANNEX_BARE_LAW_RE.test(t)) {                      // ⓓ 약칭 「법」 + 시행령
+          const a = abbr(t.replace(/법$/, '').replace(/\s+$/, ''));
+          return a == null ? qOk !== false : a;
+        }
+        const pat = base.trim().split(/\s+/).map(function (w) { return w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/[·ㆍ・]/g, '[·ㆍ・]'); }).join('\\s*');
+        const nm = new RegExp(ANNEX_B + '(' + pat + ')$').exec(t);   // ⓐ·ⓑ
+        if (!nm) return false;
+        return !ANNEX_OLD_NAME_RE.test(t.slice(0, nm.index + nm[0].length - nm[1].length).replace(/\s+$/, ''));
+      }
+      const a = abbr(t);
+      return a == null ? qOk === true : a;   // ⓔ
+    }
+    const a = abbr(t);
+    if (a != null) return a;
+    if (word === '규칙' && ANNEX_ORG_RULE_RE.test(t)) return false;
+    return qOk !== false;   // ⓓ
+  }
+  // 급 거르기에 걸린 자리 가운데 ⓑ′가 풀어도 되는 자리인가 — 「법·영·규칙」이 낱말의 일부일 수 있는 두 꼴은 풀지 않는다(급 거르기 자체는 종전대로 건너뜀):
+  //  낱말 바로 앞이 줄바꿈(조각 안에서 낱말이 줄에 걸려 잘린 「운\n영 [별표 2]」), 12자 창의 첫 글자로 읽힌 낱말의 앞 글자가 한글·영숫자(「시험방법」 + 긴 공백).
+  //  낱말 안에 공백이 낀 꼴(「운 영 별표」)은 가를 수 없다 — 알려진 한계(현행 KB 0자리).
+  function annexSpotClean(text, idx, gw) {
+    if (gw.word !== '법' && gw.word !== '영' && gw.word !== '규칙') return true;
+    if (gw.at <= 0) return true;
+    const pc = String(text || '').charAt(gw.at - 1);
+    if (pc === '\n' || pc === '\r') return false;
+    if (gw.at === Math.max(0, idx - 12) && /[가-힣A-Za-z0-9]/.test(pc)) return false;
+    return true;
+  }
+  // 인용이 적힌 문장 — 직전 「.」·줄바꿈 뒤부터 다음 「.」·줄바꿈 앞까지(앞뒤 400자 상한). parentMinHits 문턱이 이 글에서 질문 키워드를 센다(L9 준용의 문장과 같은 자르기).
+  function annexSpotSentence(text, at, end) {
+    const s = String(text || '');
+    const s0 = at > 0 ? Math.max(s.lastIndexOf('.', at - 1), s.lastIndexOf('\n', at - 1)) + 1 : 0;
+    const from = Math.max(end || at, at);
+    const d = s.indexOf('.', from), n = s.indexOf('\n', from);
+    const e = d < 0 ? n : (n < 0 ? d : Math.min(d, n));
+    return s.slice(Math.max(s0, at - 400), e < 0 ? Math.min(s.length, at + 400) : Math.min(e, at + 400));
+  }
+  // 조회까지 — spots = annexRefs(chunks, true) 가운데 spot이 달린 것(자리 순), resolvers = {
+  //   delegParents(법령군들) → [{ parent_law, child_law }] 위임 표에서 그 법령군이 자식인 행 전부(부모 쪽 조건 없이 — D1),
+  //   familyDocs(법령군들) → [{ law_name, doc_name }] 감시 표의 현행 문서명(덧붙이기와 같은 조회),
+  //   hiddenDocs(문서명들) → [문서명] 그 가운데 **비공개 조각이 있는 문서**(#331 — 적재만 하고 숨긴 법령. 감시 표에는 있으므로 여기서 거른다) }.
+  // 반환: spots와 같은 길이의 배열 — 풀린 자리는 { doc_name(가리킨 법령의 현행 문서), fam }, 안 풀린 자리는 null. 배열의 errs = 실패한 갈래 이름들(search_meta용).
+  // 조회는 많아야 3번(위임 표 1 + 감시 표 1 + 비공개 확인 1). 실패·1,000행(상한)·hiddenDocs 없음이면 안 푼다(fail-closed).
+  async function resolveParentAnnexes(spots, resolvers) {
+    const errs = [];
+    const soft = function (tag, fn) { return Promise.resolve().then(fn).then(function (r) { if (Array.isArray(r)) return r; errs.push(tag); return null; }, function () { errs.push(tag); return null; }); };
+    const needFams = [];
+    spots.forEach(function (r) {
+      const f = famOf(r.doc_name), own = docGrade(r.doc_name);
+      const named = (/시행(?:령|규칙)$/.test(f) && (own === '영' || own === '규칙')) || own === '법';   // annexParentBase의 이름 유도와 같은 조건
+      if (!named && needFams.indexOf(f) === -1) needFams.push(f);
+    });
+    const parentsOf = {};
+    if (needFams.length && resolvers.delegParents) {
+      const rows = await soft('deleg', function () { return resolvers.delegParents(needFams); });
+      if (rows && rows.length >= 1000) errs.push('deleg_cap');
+      else if (rows) rows.forEach(function (x) {
+        if (!x || !x.child_law || !x.parent_law || needFams.indexOf(x.child_law) === -1) return;
+        (parentsOf[x.child_law] = parentsOf[x.child_law] || []).push(x.parent_law);
+      });
+    }
+    const targets = spots.map(function (r) {
+      const base = annexParentBase(r.doc_name, parentsOf);
+      if (!base || !annexParentTextOk(r.spot.text, r.spot.at, r.spot.word, base)) return null;
+      return annexParentTarget(base, r.spot.grade);
+    });
+    const fams = [];
+    targets.forEach(function (t) { if (t && fams.indexOf(t) === -1) fams.push(t); });
+    const docOf = {};
+    if (fams.length) ((await soft('watch', function () { return resolvers.familyDocs(fams); })) || []).forEach(function (x) {
+      if (x && x.law_name && x.doc_name && fams.indexOf(x.law_name) >= 0) docOf[x.law_name] = docOf[x.law_name] ? laterDoc(docOf[x.law_name], x.doc_name) : x.doc_name;
+    });
+    const docs = [];
+    Object.keys(docOf).forEach(function (k) { if (docs.indexOf(docOf[k]) === -1) docs.push(docOf[k]); });
+    let hidden = null;
+    if (docs.length) {
+      const h = resolvers.hiddenDocs ? await soft('hidden', function () { return resolvers.hiddenDocs(docs); }) : (errs.push('hidden'), null);
+      if (h) { hidden = {}; h.forEach(function (x) { hidden[typeof x === 'string' ? x : (x && x.doc_name)] = 1; }); }
+    }
+    const out = spots.map(function (r, i) {
+      const d = targets[i] ? docOf[targets[i]] : null;
+      return d && hidden && !hidden[d] && docGrade(d) === r.spot.grade ? { doc_name: d, fam: targets[i] } : null;   // D2 — 공개된 현행 문서가 있고 그 급이 낱말의 급
+    });
+    out.errs = errs;
+    return out;
+  }
+  // 가리킨 법령 별표 블록의 안내 한 줄(D7) — 두 파일의 buildAnnexContext가 블록 머리 아래에 붙인다. via = { doc_name(근거 문서), article_no, word, no }
+  function annexViaNote(via, parentDoc) {
+    const k = (String((via && via.article_no) || '').match(/^(\d+조(?:의\d+)?)/) || [])[1];
+    return '※ 이 별표는 「' + famOf(via.doc_name) + '」' + (k ? ' 제' + k : '') + '의 「' + via.word + ' 별표 ' + via.no + '」가 가리킨 ' + famOf(parentDoc) + '의 별표입니다.';
+  }
+  // 「별표 N과 같다」 — 내용 전부를 그 별표에 넘긴 조문이 가리킨 별표의 열쇠 「문서명|번호」 집합(등장 순 — ANNEX_OPTS.whole의 대상). 거르는 규칙은 annexWanted와 같다.
   const ANNEX_SAME_TAIL_RE = /^\s*[\])〕>]?\s*[과와]\s*같다/;
   function annexSameRefs(chunks) {
     const out = {};
@@ -1332,8 +1513,11 @@
   // 순서: 질문이 지목한 별표(asked, #335) → 근거 조문의 별표 인용(annexWanted — 근거가 순위순이라 앞쪽이 상위 조문). fetchRows(doc_name, no) = 그 별표의
   // 조각 전부(각 파일 fetchAnnexUnit). skipEmpty면 조각이 있는 것만 ANNEX_MAX_UNITS개(조회는 maxTries개까지), 아니면 종전대로 앞 ANNEX_MAX_UNITS개만
   // 조회해 빈 것은 버린다. 조회는 종전처럼 차례로 — 앞 두 별표가 다 있으면 종전과 같은 호출·같은 순서다.
-  // 반환 [{ doc_name, no, asked, all(조각 전부, 문서 순), picked(실을 조각), whole(통째로 실었나) }]
-  async function fetchAnnexUnits(chunks, asked, fetchRows, question) {
+  // 반환 [{ doc_name, no, asked, all(조각 전부, 문서 순), picked(실을 조각), whole(통째로 실었나 — 여기서는 늘 false, 켜면 fetchAnnexWhole이 바꾼다) }]
+  // resolvers(ⓑ′ — ANNEX_OPTS.parentAnnex, 꺼 둠) = { delegParents, familyDocs }: 급 거르기에 걸린 인용을 상위 법령 별표로 풀어 **그 자리**의 후보로 넣는다
+  // (resolveParentAnnexes). 안 풀리면 종전처럼 건너뛴다. 풀린 후보도 다른 후보와 똑같이 maxTries 안에서 한 번씩 조회하고, 조각이 없으면 건너뛴다.
+  // 그 단위에는 via = { doc_name(근거 문서), article_no, word, no }가 달린다(annexViaNote). 반환 배열의 parentInfo = { spots, gated(문턱에 걸린 자리), resolved, merged(자기 인용과 겹쳐 표시 없이 합친 자리), loaded, items, error }(search_meta·측정용).
+  async function fetchAnnexUnits(chunks, asked, fetchRows, question, resolvers) {
     const wanted = [], seen = {};
     (asked || []).forEach(function (w) {
       const k = w.doc_name + '|' + w.no;
@@ -1341,27 +1525,146 @@
       seen[k] = 1;
       wanted.push({ doc_name: w.doc_name, no: w.no, asked: true });
     });
-    annexWanted(chunks).forEach(function (w) {
+    const parentOn = !!(ANNEX_OPTS.parentAnnex && ANNEX_OPTS.gradeGuard && resolvers && resolvers.familyDocs && resolvers.hiddenDocs);
+    let refs = annexRefs(chunks, parentOn);
+    let parentInfo = null;
+    if (parentOn) {
+      const all = refs.filter(function (r) { return r.spot; });
+      if (all.length) {
+        // 문턱(둘 다 0이면 없음) — 근거 목록의 앞 parentTop개 조각, 인용 문장의 질문 키워드 min(parentMinHits, 키워드 수)개(키워드가 없으면 안 푼다)
+        const kws = ANNEX_OPTS.parentMinHits > 0 ? applyKeywords(question) : null;
+        const need = kws ? Math.min(ANNEX_OPTS.parentMinHits, kws.length) : 0;
+        const spots = all.filter(function (r) {
+          if (ANNEX_OPTS.parentTop > 0 && r.spot.rank >= ANNEX_OPTS.parentTop) return false;
+          if (kws) {
+            if (!kws.length) return false;
+            const sent = ANNEX_OPTS.parentHitUnit === 'chunk' ? String(r.spot.text || '') : annexSpotSentence(r.spot.text, r.spot.at, r.spot.end);
+            if (kws.filter(function (w) { return sent.indexOf(w) !== -1; }).length < need) return false;
+          }
+          return true;
+        });
+        const got = spots.length ? await resolveParentAnnexes(spots, resolvers).catch(function () { const e = []; e.errs = ['resolve']; return e; }) : [];
+        parentInfo = { spots: all.length, gated: all.length - spots.length, resolved: got.filter(Boolean).length, merged: 0, loaded: 0, items: [], error: got.errs && got.errs.length ? got.errs.join(',') : null };
+        // 그 법령 자신의 조문도 같은 별표를 가리켰으면(근거 안에 시행령 조문의 「별표 19와 같다」) 자리는 앞쪽(풀린 인용의 자리일 수 있다)을 쓰되 via 표시·안내 줄은 붙이지 않는다
+        //  — 그 조문이 근거에 있어 출처가 드러나 있고, 블록 글자·통째 판정이 자기 인용 때와 같다(끔에서도 실리던 별표에 안내 줄만 붙던 것을 막는다). merged로 센다.
+        const own = {};
+        refs.forEach(function (r) { if (!r.spot) own[r.doc_name + '|' + r.no] = 1; });
+        refs = refs.map(function (r) {
+          if (!r.spot) return r;
+          const i = spots.indexOf(r), p = i < 0 ? null : got[i];
+          if (!p) return null;
+          if (own[p.doc_name + '|' + r.no]) { parentInfo.merged++; return { doc_name: p.doc_name, no: r.no }; }
+          return { doc_name: p.doc_name, no: r.no, via: { doc_name: r.doc_name, article_no: r.spot.article_no, word: r.spot.word, no: r.no } };
+        }).filter(Boolean);
+      }
+    }
+    refs.forEach(function (w) {
       const k = w.doc_name + '|' + w.no;
       if (seen[k]) return;
       seen[k] = 1;
-      wanted.push({ doc_name: w.doc_name, no: w.no, asked: false });
+      wanted.push(w.via ? { doc_name: w.doc_name, no: w.no, asked: false, via: w.via } : { doc_name: w.doc_name, no: w.no, asked: false });
     });
-    const same = ANNEX_OPTS.whole ? annexSameRefs(chunks) : {};
     const cands = ANNEX_OPTS.skipEmpty ? wanted.slice(0, Math.max(ANNEX_MAX_UNITS, ANNEX_OPTS.maxTries)) : wanted.slice(0, ANNEX_MAX_UNITS);
     const units = [];
-    let wholeUsed = 0;
     for (const w of cands) {
       if (units.length >= ANNEX_MAX_UNITS) break;
       const all = ((await fetchRows(w.doc_name, w.no)) || []).slice().sort(function (a, b) { return (a.chunk_index || 0) - (b.chunk_index || 0); });
       if (!all.length) continue;
-      const chars = all.reduce(function (a, c) { return a + String(c.content || '').length; }, 0);
-      const whole = !!(ANNEX_OPTS.whole && !w.asked && same[w.doc_name + '|' + w.no] && wholeUsed < ANNEX_OPTS.wholeMaxUnits
-        && all.length > ANNEX_MAX_CHUNKS && all.length <= ANNEX_OPTS.wholeMaxChunks && chars <= ANNEX_OPTS.wholeMaxChars);
-      if (whole) wholeUsed++;
-      units.push({ doc_name: w.doc_name, no: w.no, asked: w.asked, all: all, picked: whole ? all : pickAnnexChunks(all, question), whole: whole });
+      const u = { doc_name: w.doc_name, no: w.no, asked: w.asked, all: all, picked: pickAnnexChunks(all, question), whole: false };
+      if (w.via) { u.via = w.via; if (parentInfo) { parentInfo.loaded++; parentInfo.items.push(famOf(w.doc_name) + '|' + w.no + '←' + famOf(w.via.doc_name) + ' ' + String(w.via.article_no || '').split('(')[0]); } }
+      units.push(u);
     }
+    if (parentInfo) units.parentInfo = parentInfo;
     return units;
+  }
+  // ── 별표 통째 싣기(ANNEX_OPTS.whole, 꺼 둠 — 12-08 좁은 꼴 → 12-10 사내 꼴) ──
+  // 별표 동반 2칸(units = fetchAnnexUnits 결과)과 덧붙이기(addOns = fetchAddOns 결과 — 전체 상한 trimAddOns를 걸기 **전**)가 다 정해진 뒤에 고른다: 어느 별표가
+  // 이미 실렸는지, 덧붙인 조문이 무엇을 가리키는지를 알아야 해서다(각 파일은 2칸이 정해지면 덧붙이기에 먼저 알리고 — opts.baseAnnex — 덧붙이기를 기다린다).
+  // 후보 순서: 질문이 지목한 별표(2칸 첫 자리의 asked) → 근거 조문(lists.rag → extra → branch — 별표 동반 입력과 같은 순)의 「별표 N과 같다」 → 상한 구제(spill)·
+  // 덧붙인 조문(별표·부칙 항목은 조문이 아니라 빼고 종류를 가리지 않음)의 「별표 N과 같다」(wholeGround 'fill'이면 채우기만 — 2칸이나 덧붙이기 별표 칸에 이미 실린 별표일 때만 후보). 채우기만인 인용이 안 실린 별표를 가리켜
+  // 건너뛴 것은 「본 것」으로 치지 않는다 — 뒤에 오는 근거 조문이 같은 별표를 가리키면 그때 후보다. ⓑ′의 상위 법령 별표(via)는 대상이 아니다.
+  // 안 실린 별표의 조각 조회는 maxTries개까지(덧붙이기 별표 칸의 것은 실린 6조각만 갖고 있어 전부를 다시 조회한다). 조각이 없거나 크기가 넘으면 다음 후보.
+  // 반환 { units, addOns, whole } — whole = null(고른 것 없음 — units·addOns는 받은 그대로) 또는 { doc_name, no, rows(조각 전부, 문서 순), chars,
+  // was(종전에 실리던 조각 수, 0 = 새로), where('slot' 2칸 | 'own' 따로 한 칸 | 'addon' 덧붙이기 칸을 비움) }. 둘 이상(wholeMaxUnits > 1)이면 whole은 첫 것, wholes가 전부.
+  function annexWholeCands(sources) {
+    const out = [];
+    (sources || []).forEach(function (s) {
+      Object.keys(annexSameRefs(s.chunks)).forEach(function (k) {
+        const i = k.lastIndexOf('|');
+        out.push({ doc_name: k.slice(0, i), no: k.slice(i + 1), fill: !!s.fill });
+      });
+    });
+    return out;
+  }
+  async function fetchAnnexWhole(lists, units, addOns, fetchRows) {
+    units = units || [];
+    const same = { units: units, addOns: addOns, whole: null, wholes: [] };
+    if (!ANNEX_OPTS.whole || !(ANNEX_OPTS.wholeMaxUnits > 0)) return same;
+    lists = lists || {};
+    const sources = [{ chunks: (lists.rag || []).concat(lists.extra || [], lists.branch || []), fill: false }];
+    if (ANNEX_OPTS.wholeGround !== 'base') {
+      sources.push({ chunks: (lists.spill || []).concat(((addOns && addOns.chunks) || []).filter(function (c) { return c && c._addon !== 'annex' && c._addon !== 'addendum'; })), fill: ANNEX_OPTS.wholeGround !== 'all' });
+    }
+    const cands = (ANNEX_OPTS.wholeAsked ? units.filter(function (u) { return u.asked; }).map(function (u) { return { doc_name: u.doc_name, no: u.no, fill: false }; }) : [])
+      .concat(annexWholeCands(sources));
+    const picks = await pickAnnexWhole(cands, units, addOns, fetchRows);
+    if (!picks.length) return same;
+    const out = units.slice();
+    if (units.parentInfo) out.parentInfo = units.parentInfo;
+    let ao = addOns;
+    picks.forEach(function (x) {
+      if (x.where === 'slot') {
+        const i = units.findIndex(function (u) { return u.doc_name === x.doc_name && u.no === x.no; });
+        out[i] = Object.assign({}, units[i], { picked: x.rows, whole: true });
+        return;
+      }
+      out.push({ doc_name: x.doc_name, no: x.no, asked: false, all: x.rows, picked: x.rows, whole: true });
+      if (x.where === 'addon') {   // 덧붙이기 별표 칸을 비운다 — 빈 자리를 다른 후보로 다시 채우지는 않는다
+        ao = packAddOns(Object.assign({}, addOns.parts, { annex: null }));
+        ['budgetUsed', 'branchDup', 'branchItems'].forEach(function (f) { if (addOns[f] !== undefined) ao[f] = addOns[f]; });
+      }
+    });
+    return { units: out, addOns: ao, whole: picks[0], wholes: picks };
+  }
+  // 후보(cands = [{ doc_name, no, fill }] — fill = 이미 실린 별표일 때만) 차례로 보아 통째로 실을 것을 wholeMaxUnits개까지 고른다
+  async function pickAnnexWhole(cands, units, addOns, fetchRows) {
+    const keyOf = function (w) { return w.doc_name + '|' + w.no; };
+    const slot = {};
+    (units || []).forEach(function (u) { slot[keyOf(u)] = u; });
+    const add = (addOns && addOns.parts && addOns.parts.annex) || null;
+    const seen = {}, picks = [];
+    let tries = 0;
+    for (const w of cands) {
+      if (picks.length >= ANNEX_OPTS.wholeMaxUnits) break;
+      const k = keyOf(w);
+      if (seen[k]) continue;
+      const u = slot[k] || null;
+      const inAdd = !u && !!add && keyOf(add) === k;
+      if (inAdd && !ANNEX_OPTS.wholeAddon) continue;
+      if (!u && !inAdd && (w.fill || !ANNEX_OPTS.wholeOwn)) continue;   // 안 실린 별표 — 채우기만인 인용은 건너뛴다(본 것으로 치지 않음)
+      seen[k] = 1;
+      if (u && (u.via || (u.asked && !ANNEX_OPTS.wholeAsked))) continue;
+      let all = u ? u.all : [];
+      if (!u) {
+        if (tries >= ANNEX_OPTS.maxTries) continue;
+        tries++;
+        all = ((await fetchRows(w.doc_name, w.no)) || []).slice().sort(function (a, b) { return (a.chunk_index || 0) - (b.chunk_index || 0); });
+      }
+      const chars = all.reduce(function (a, c) { return a + String(c.content || '').length; }, 0);
+      if (!all.length || all.length > ANNEX_OPTS.wholeMaxChunks || chars > ANNEX_OPTS.wholeMaxChars) continue;
+      const was = u ? u.picked.length : inAdd ? (add.cis || add.ids || []).length : 0;
+      if (ANNEX_OPTS.wholeSkipFull && was >= all.length) continue;
+      picks.push({ doc_name: w.doc_name, no: w.no, rows: all, chars: chars, was: was, where: u ? 'slot' : inAdd ? 'addon' : 'own' });
+    }
+    return picks;
+  }
+  // search_meta 한 행 — 통째로 실은 별표가 있을 때만(끄면 행이 없다). rows = 조각 수, was = 종전에 실리던 조각 수(0 = 새로), where = slot·own·addon
+  function annexWholeMeta(w) {
+    return { fn: 'annex_whole', ms: 0, rows: w.rows.length, error: null, chars: w.chars, was: w.was, where: w.where, items: [famOf(w.doc_name) + '|별표 ' + w.no] };
+  }
+  // 통째 별표를 인용 대조(verify-citations·verifyCitations)의 조각 하나로 — 덧붙이기 별표 칸(packAddOns)과 같은 꼴(본문을 이어 붙인 한 조각)
+  function annexWholeChunk(w) {
+    return { id: w.rows[0].id, doc_name: w.doc_name, article_no: w.rows[0].article_no || ('별표 ' + w.no), content: w.rows.map(function (c) { return c.content || ''; }).join('\n') };
   }
   // 별표 조각 고르기 — 별표 동반(#90, 각 파일의 buildAnnexContext 1단계)과 덧붙이기 별표 칸(annexBlock)이 같이 쓴다(장동선 판정 §4-7, 2026-10-15).
   // 첫 조각(열 이름)은 무조건, 나머지는 질문 키워드(extractKeywords 5개) 적중 수 ↓ → 질문 임베딩 유사도 ↓ → chunk_index ↑ 로 ANNEX_MAX_CHUNKS-1개,
@@ -3436,6 +3739,9 @@
     XREF_OPTS: XREF_OPTS, pickXrefs: pickXrefs, xrefTargets: xrefTargets,
     annexWanted: annexWanted, annexBlock: annexBlock, pickAnnexChunks: pickAnnexChunks, docDate: docDate,
     ANNEX_OPTS: ANNEX_OPTS, docGrade: docGrade, annexOtherGrade: annexOtherGrade, annexSameRefs: annexSameRefs, fetchAnnexUnits: fetchAnnexUnits,   // 별표 싣기 보완(2026-12-08)
+    fetchAnnexWhole: fetchAnnexWhole, pickAnnexWhole: pickAnnexWhole, annexWholeCands: annexWholeCands, annexWholeMeta: annexWholeMeta, annexWholeChunk: annexWholeChunk,   // 별표 통째 싣기(사내 꼴, 꺼 둠 — 2026-12-10)
+    annexRefs: annexRefs, annexGradeWord: annexGradeWord, annexParentBase: annexParentBase, annexParentTarget: annexParentTarget, annexParentTextOk: annexParentTextOk, annexSpotClean: annexSpotClean, annexSpotSentence: annexSpotSentence,
+    resolveParentAnnexes: resolveParentAnnexes, annexViaNote: annexViaNote,   // ⓑ′ 상위 법령 별표(2026-12-10, 꺼 둠)
     // L8 경과조치 따라가기(#290)
     ADDENDUM_TRIGGER_RE: ADDENDUM_TRIGGER_RE, ADDENDUM_OPTS: ADDENDUM_OPTS, ADDENDUM_TITLE_RE: ADDENDUM_TITLE_RE,
     ADDENDUM_GENERIC_RE: ADDENDUM_GENERIC_RE, addendumKeywords: addendumKeywords, addendumForeign: addendumForeign,   // #290-보론 D2·D4

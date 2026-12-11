@@ -245,6 +245,8 @@ for (const q of set.questions) {
     pnew: pnew?.ids || [], pnewLaws: pnew?.laws || [],
     topic: topic ? { names: topic.names, scores: topic.scores, raws: topic.raws, present: topic.present, chars: topic.chars, best: topicSel?.best, bestRaw: topicSel?.bestRaw, cands: topicSel?.cands, blocked: topicSel?.blocked, bases: topicSel?.bases } : null,
     ...(topicRank ? { topicRank: topicRankRow } : {}),
+    // deno-lint-ignore no-explicit-any
+    ...(ctx.annexWhole ? { wholeIds: ((ctx.annexWhole as any).rows || []).map((c: { id?: number }) => c.id) } : {}),   // 통째로 실은 별표의 조각 id(인용 대조 목록 맨 뒤에 붙는 것)
     yak: yak ? { ids: yak.ids, keys: yak.keys, chars: yak.chars, top: yak.top, words: yak.words, error: yak.error, approved: yak.approved, textLen: yak.text.length } : null,
     ...(planPath ? { plan: ctx.plan ?? null, branch: branchRows.map((b) => b.id), branchTags: branchRows.map((b) => b._branch),
       // deno-lint-ignore no-explicit-any
@@ -256,7 +258,7 @@ for (const q of set.questions) {
             systemVariable: String(ctx.systemVariable || '').length },
     log: logLines.slice(), rpc: rpcLog.slice(), lab,
     meta: ((ctx.searchMeta as { fn: string }[]) || []).filter((m) => m.fn === 'addons' || m.fn === 'law_delegations' || m.fn === 'pending_new' || m.fn === 'yak_gate' || m.fn === 'yak_section' || m.fn === 'topics' || m.fn === 'named_annex'
-      || m.fn === 'plan' || m.fn === 'branch' || m.fn === 'scout'),   // yak_gate = 약관 게이트(#312-보론), yak_section = 약관 구역(#312-보론2), named_annex = 질문이 지목한 별표(#335), plan·branch·scout = #339
+      || m.fn === 'plan' || m.fn === 'branch' || m.fn === 'scout' || m.fn === 'annex_parent' || m.fn === 'annex_whole'),   // yak_gate = 약관 게이트(#312-보론), yak_section = 약관 구역(#312-보론2), named_annex = 질문이 지목한 별표(#335), annex_whole = 별표 통째(ANNEX_OPTS.whole), plan·branch·scout = #339
     ...(withText ? { sv: String(ctx.systemVariable || ''), ...(yak?.text ? { yakText: yak.text } : {}), ...(topic?.text ? { topicText: topic.text } : {}), ...(scoutIndexText ? { scoutIndex: scoutIndexText } : {}) } : {}),
   });
   origLog('[ragRegress]', q.id, ms + 'ms', err || '');
