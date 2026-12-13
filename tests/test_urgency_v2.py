@@ -113,11 +113,12 @@ class TestLocks(unittest.TestCase):
         self.assertEqual(h, LOCK_V2, 'v2 스키마·팔·블록 머리말·상한이 바뀌었다 — tools_urgency_probe V2로 다시 잰 뒤에만 지문을 고친다')
 
     def test_criteria_old_lock_kept(self):
-        """criteria_v2.txt(11-09)는 옛 지문으로 남는다 — 새 파일은 criteria_impact_v0.3.txt."""
+        """criteria_v2.txt(11-09)는 옛 지문으로 남는다 — 지금 파일은 criteria_impact_v0.5.txt(12-11 측정 기준문, #346-보론 D3 ㉮로
+        저장소 상수 urgency_v2_criteria.CRITERIA_V05로 옮김 — 파일은 이 PC 대조용)."""
         self.assertEqual(crawler.URGENCY_V2_CRITERIA_SHA256_OLD,
                          'aee350b9aa216e9959810367b268e2f1d3ffbb44c1e5c1972422df50f01fcce3')
         self.assertTrue(crawler.URGENCY_V2_CRITERIA_FILE.replace('\\', '/').endswith(
-            'local_docs/긴급도_임팩트기준_261210/criteria_impact_v0.3.txt'))
+            'local_docs/긴급도_임팩트기준_261210/criteria_impact_v0.5.txt'))
         self.assertTrue(crawler.URGENCY_V2_CRITERIA_FILE_OLD.replace('\\', '/').endswith(
             'local_docs/긴급도_내림원인_261109/criteria_v2.txt'))
         self.assertNotEqual(crawler.URGENCY_V2_CRITERIA_SHA256, crawler.URGENCY_V2_CRITERIA_SHA256_OLD)
@@ -199,19 +200,23 @@ class TestCriteriaAndMode(unittest.TestCase):
         return p
 
     def test_loader_file_lock_and_missing(self):
+        # 파일 경로 갈래 — #346-보론부터 상수(URGENCY_V2_CRITERIA_TEXT)가 있으므로 이 세 경우는 상수를 비우고 본다
         txt = '기준문 시험\n'
         p = self._with_file(txt)
         h = hashlib.sha256(txt.encode('utf-8')).hexdigest()
-        with mock.patch.object(crawler, 'URGENCY_V2_CRITERIA_FILE', p), mock.patch.object(crawler, 'URGENCY_V2_CRITERIA_SHA256', h):
+        no_text = mock.patch.object(crawler, 'URGENCY_V2_CRITERIA_TEXT', None)
+        with no_text, mock.patch.object(crawler, 'URGENCY_V2_CRITERIA_FILE', p), \
+                mock.patch.object(crawler, 'URGENCY_V2_CRITERIA_SHA256', h):
             self.assertEqual(_quiet(crawler.urgency_v2_criteria)[0], txt)
         crawler._URGENCY_V2_CRIT_CACHE[0] = None
-        with mock.patch.object(crawler, 'URGENCY_V2_CRITERIA_FILE', p):
+        with mock.patch.object(crawler, 'URGENCY_V2_CRITERIA_TEXT', None), mock.patch.object(crawler, 'URGENCY_V2_CRITERIA_FILE', p):
             got, log = _quiet(crawler.urgency_v2_criteria)
             self.assertIsNone(got, '지문이 잠금과 다르면 쓰지 않는다')
             self.assertIn('지문', log)
         crawler._URGENCY_V2_CRIT_CACHE[0] = None
-        with mock.patch.object(crawler, 'URGENCY_V2_CRITERIA_FILE', p + '.none'):
-            self.assertIsNone(_quiet(crawler.urgency_v2_criteria)[0], 'Actions(파일 없음) = v2 못 씀 → v1')
+        with mock.patch.object(crawler, 'URGENCY_V2_CRITERIA_TEXT', None), \
+                mock.patch.object(crawler, 'URGENCY_V2_CRITERIA_FILE', p + '.none'):
+            self.assertIsNone(_quiet(crawler.urgency_v2_criteria)[0], '상수도 파일도 없으면 v2 못 씀 → v1')
         crawler._URGENCY_V2_CRIT_CACHE[0] = None
         with mock.patch.object(crawler, 'URGENCY_V2_CRITERIA_FILE', p + '.none'), \
                 mock.patch.object(crawler, 'URGENCY_V2_CRITERIA_TEXT', txt), mock.patch.object(crawler, 'URGENCY_V2_CRITERIA_SHA256', h):
@@ -239,8 +244,10 @@ class TestCriteriaAndMode(unittest.TestCase):
         self.assertEqual(self._mode(data=[{'value': {'mode': 'v2'}}]), 'v2', 'json 칸이 dict로 와도')
 
     def test_save_new_items_passes_mode(self):
+        """#346-보론(14-11 D1) — 실행 첫머리에 main이 한 번 읽은 실효 모드(run_grader_mode)를 넘긴다. main 밖 호출(시험·단독)은
+        run_grader_mode가 그 자리에서 읽은 값(새 칸이 없는 mirror는 v1)."""
         src = inspect.getsource(crawler.save_new_items)
-        self.assertIn('grader=urgency_grader_mode()', src)
+        self.assertIn('grader=run_grader_mode()', src)
 
 
 # ── 요청·해석 ────────────────────────────────────────────────────────────────────────────────────

@@ -238,7 +238,10 @@ if not any(p.startswith("⛔") for p in problems):
 # 단가는 추정용(청구서 아님). 캐시 쓰기는 1시간 캐시 기준 입력 2배, 읽기 0.1배.
 # v2 판정기(2026-11-09 재설계)는 자기 라벨로 센다 — 켜지면 v1 1차(classify_urgency)는 드문 폴백만 남는데 그 호출은
 # crawler.py:classify_urgency_fallback으로 갈라 적어 표본·적중률 경보가 섞이지 않게 한다(폴백 라벨은 캐시 경보 대상이 아니다).
-CACHED_SITES = ("crawler.py:_screen_batch_haiku", "crawler.py:classify_urgency", "crawler.py:classify_urgency_v2")
+# mirror(#346-보론, 2026-12-13)의 기록용 v1 1차(crawler.py:mirror_v1)는 운영 v1 1차와 같은 캐시 접두라 함께 감시한다 — 꺼져 있는
+# 동안은 표본 0이라 경보가 없다. 기록용 2차(…:mirror_v1_check)는 표본이 적어 넣지 않는다(설계 창 답 12-13).
+CACHED_SITES = ("crawler.py:_screen_batch_haiku", "crawler.py:classify_urgency", "crawler.py:classify_urgency_v2",
+                "crawler.py:mirror_v1")
 PRICES = {"haiku-5-5": (0.10, 0.50),   # /law 답변 모델(#304-보론, 2026-10-14) — 부분 일치라 "haiku"보다 앞에 둔다(10만 토큰 이하 프롬프트 단가)
           # 자문 답 모델(#340, 2026-11-09)·인용 2차 판정기 — 부분 일치라 "opus"보다 앞에 둔다(빠지면 Opus 5 단가 5/25로 25 % 과대)
           "opus-5-5": (4.0, 20.0),

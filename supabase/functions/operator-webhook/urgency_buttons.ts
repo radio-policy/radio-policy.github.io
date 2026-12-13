@@ -9,6 +9,8 @@
 //    urg|up!|<id>    (단계 2) 확정 — 같은 함수에 '긴급'. 단계 1 함수는 「준비 안 됨」을 돌려준다
 //    urg|x|<id>      취소 — 확정 줄만 걷는다
 //  올림·내림의 조건 판단은 전부 DB 함수가 한다(웹훅은 동사 → 목표 등급만 바꾼다 — 단계 2에서 이 파일을 다시 고치지 않게).
+//  단계 2(2026-12-13, #346-보론)에서 고친 것은 결과 문구(describeResult)뿐 — 올림 갈래의 거절 이유 넷(not_lowered · already_restored ·
+//  up_too_old · already_urgent)과 「학습 기록만 채움」(fb_only). 콜백 꼴·확인 순서·DB 호출 인자는 그대로다.
 //  이 모듈은 텔레그램 입구(index.ts 입구 ①: 비밀 헤더 + 방 = 운영자 + 누른 사람 = 운영자) 안에서만 불린다.
 //  서비스 키 입구(②)와 대시보드에는 이 동작이 없다.
 // ============================================================================
@@ -80,7 +82,7 @@ export function isMissingFunction(err: unknown): boolean {
 
 type Result = {
   ok?: boolean; did?: string; reason?: string; title?: string; now?: string;
-  restored?: boolean; subscribers?: string; hold_min?: number;
+  restored?: boolean; subscribers?: string; hold_min?: number; fb_only?: boolean;
 };
 
 /** DB 함수 결과 → 운영자에게 보낼 한 줄 + 그 기사의 버튼을 걷을지. */
@@ -100,10 +102,25 @@ export function describeResult(r: Result | null, n: string): { line: string; dro
     const tail = Number(r.hold_min || 0) > 0
       ? '다음 수집과 발송 보류를 거쳐 10~20분 안에 구독자에게 나갑니다'
       : '다음 수집(10분 안) 때 구독자에게 나갑니다';
-    return { line: `✅ 올림: ${title} — ${tail}`, drop: true };
+    // fb_only = 이미 긴급(기계 경로가 바꿈)이라 등급은 두고 학습 기록만 채웠다 — 그 기록이 복원의 증거라 다음 수집이 보낸다(14-11 C1·C5)
+    const head = r.fb_only ? '✅ 올림(이미 긴급 — 학습 기록만 채움)' : '✅ 올림';
+    return { line: `${head}: ${title} — ${tail}`, drop: true };
   }
   const reason = String(r?.reason || '');
   if (reason === 'not_ready') return { line: `⏳ 준비 안 됨 — 올림은 아직 켜지지 않았습니다(${who})`, drop: false };
+  // 올림 갈래의 거절(단계 2) — 모두 그 기사 버튼을 걷는다(다시 눌러도 같은 답)
+  if (reason === 'not_lowered') {
+    return { line: `⚠️ 처리 안 함: ${title} — 새 기준이 내린 기사가 아닙니다(지금 ${r?.now || '알 수 없음'}, 대시보드에서)`, drop: true };
+  }
+  if (reason === 'already_restored') {
+    return { line: `⚠️ 처리 안 함: ${title} — 이미 한 번 올려 구독자에게 보낸 기사입니다(지금 ${r?.now || '알 수 없음'})`, drop: true };
+  }
+  if (reason === 'up_too_old') {
+    return { line: `⚠️ 처리 안 함: ${title} — 수집 70시간이 지나 올려도 구독자에게 나가지 않습니다(대시보드에서)`, drop: true };
+  }
+  if (reason === 'already_urgent') {
+    return { line: `ℹ️ 이미 올린 기사입니다: ${title} — 다음 수집 때 구독자에게 나갑니다`, drop: true };
+  }
   if (reason === 'not_found') return { line: `⚠️ 처리 안 함: ${who} — 기사를 찾지 못했습니다(지워졌을 수 있음)`, drop: true };
   if (reason === 'not_urgent') {
     return { line: `⚠️ 처리 안 함: ${title} — 지금 긴급이 아닙니다(지금 ${r?.now || '알 수 없음'}, 이미 내렸을 수 있음)`, drop: true };

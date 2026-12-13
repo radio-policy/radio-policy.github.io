@@ -619,7 +619,7 @@ class TestOriginGuards(unittest.TestCase):
 NEWS_CONSUMERS = {
     'briefing_audit.py': 1,                 # ⓑ
     'briefing_offline.py': 1,               # ⓑ
-    'crawler.py': 40,                       # ⓐ 공통 경로·비교군 / ⓒ 판정·팀 전용 저장·늦은 후보·요약 재사용(url·id 지정)·채점화면 표본 저장·팀 전용 풀·가로챔 url·제목(origin=team 지정, §12 F1) — tests TestOriginGuards. 2026-12-10 재보도 내림·새 소식 판정 12자리는 전부 ⓐ(origin is null 조건 또는 그 조회가 고른 id·공통 경로 url: save_repeat_lowering 4 · _repeat_pool 3 · _meet_reps 1 · save_repeat_records 2 · 공통 억제의 스위치 켬 조회 1 · 복원 조회 켬 갈래 1 — restore_raised_checks가 origin null을 붙인다)
+    'crawler.py': 55,                       # ⓐ 공통 경로·비교군 / ⓒ 판정·팀 전용 저장·늦은 후보·요약 재사용(url·id 지정)·채점화면 표본 저장·팀 전용 풀·가로챔 url·제목(origin=team 지정, §12 F1) — tests TestOriginGuards. 2026-12-10 재보도 내림·새 소식 판정 12자리는 전부 ⓐ(origin is null 조건 또는 그 조회가 고른 id·공통 경로 url: save_repeat_lowering 4 · _repeat_pool 3 · _meet_reps 1 · save_repeat_records 2 · 공통 억제의 스위치 켬 조회 1 · 복원 조회 켬 갈래 1 — restore_raised_checks가 origin null을 붙인다). 2026-12-13 mirror(#346-보론) 15자리도 전부 ⓐ: _mirror_cols_ok 1(칸 확인 limit 1 — 행을 쓰지 않음) · save_mirror_v1_grades 1(이번 실행 upsert 응답 id) · rejudge_mirror_pending 3(origin null 조회 + 그 id 두 UPDATE) · _recent_restore_exists 1 · _mirror_list_candidates 1 · _mirror_fold_pool 2(공통 큐 'urgent' url · origin null 목록 줄) · _mirror_stamp 1(후보 id) · _mirror_daily_text 5(전부 origin null)
     'foreign_press.py': 1,                  # 해외 기사 쓰기(ignore_duplicates, 다른 url)
     'gov_notice_crawler.py': 1,             # 정부 공고 쓰기(〃)
     'health_watchdog.py': 2,                # ⓐ

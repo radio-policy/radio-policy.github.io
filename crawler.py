@@ -603,14 +603,36 @@ def urgency_second_check(title: str, content: str = '', summary: str = ''):
 #              그 기사만 v1 경로(classify_urgency + 2차 확인) — urgency_grader 'v1-fallback', 폴백 1차 호출의 api_usage 라벨은
 #              crawler.py:classify_urgency_fallback(워치독 캐시 적중률 경보 #211이 드문 폴백에 오발하지 않게).
 #  모델 인자에 샘플링 온도류를 넣지 않는다(5.5 계열은 비기본값 400 — 크롤러에 그 인자는 _urgency_call_kw 한 곳뿐, 시험이 센다).
-#  기준문 v2는 측정 재료라 지금은 저장소 밖 파일(URGENCY_V2_CRITERIA_FILE)에서 읽고 지문(URGENCY_V2_CRITERIA_SHA256)이 맞을 때만 쓴다 —
-#  Actions에는 local_docs가 없으므로 배포 창이 **같은 글자**를 URGENCY_V2_CRITERIA_TEXT로 옮기기 전까지 Actions에서는 언제나 v1이다.
+#  기준문은 12-13부터 저장소 모듈 urgency_v2_criteria.py의 v0.5(12-11 측정 글, **글자 그대로** — 운영자 결정 12-12 D3 ㉮)를
+#  URGENCY_V2_CRITERIA_TEXT로 쓰고 지문(URGENCY_V2_CRITERIA_SHA256)이 맞을 때만 쓴다(다르면 v1). 상수가 없을 때만 저장소 밖 파일을 읽는다.
 # ═══════════════════════════════════════════════════════
 
-URGENCY_GRADER_KEY = 'urgency_grader'          # app_config — {"mode": "v1"|"shadow"|"v2"}
+URGENCY_GRADER_KEY = 'urgency_grader'          # app_config — {"mode": "v1"|"shadow"|"v2"|"mirror", "since": ISO(되돌린 시각, 선택)}
 URGENCY_GRADER_DEFAULT = 'v1'                  # 켤 때(on) 배포 창이 'v2'로 올리고 스위치는 비상 복귀용으로 남긴다(설계 §6-1)
-URGENCY_GRADER_MODES = ('v1', 'shadow', 'v2')
+URGENCY_GRADER_MODES = ('v1', 'shadow', 'v2', 'mirror')
 _URGENCY_GRADER_LAST = [None]                  # 이 프로세스에서 마지막으로 읽은 값(읽기 실패 때 쓴다)
+_URGENCY_GRADER_SINCE = [None]                 # 마지막으로 읽은 값의 since(datetime) — mirror 꼬리(되돌린 뒤 72시간) 판정
+# mirror(거꾸로 방식, 2026-12-13 #346-보론 — 설계 local_docs/긴급도_임팩트기준_261210/초안_임팩트기준_261210.md 14절, 14-11이 정본):
+# 새 기준(v2)이 운영 값을 정하고, 옛 기준(v1)은 기록 칸(urgency_v1_grade)에만 — 「옛 기준 긴급 ∧ 새 기준 긴급 아님」 = 표지 'impact'.
+# 새 기준이 내린 기사(impact · v2 영역 상한 'check')는 운영자 봇 목록(⬆ 버튼)으로 가고, 운영자가 올리면 다음 수집이 구독자에게 보낸다.
+# main이 실행 첫머리에 한 번 읽는다(load_urgency_grader_for_run, D1). 행 없음·읽기 실패·모르는 값 = v1(종전 그대로, 새 조회 0).
+URGENCY_MIRROR_ARM = 'H3'                      # 12-11 측정 운영 팔 그대로(A1) — Haiku 5.5 · 추론 medium · 출력 2,048 · 예시 블록 ② 없음
+URGENCY_MIRROR_TAIL_H = 72                     # {"mode":"v1","since":…} 뒤 이만큼 올림 복원·남은 목록 발송이 표지 기준으로 계속 돈다(D1)
+URGENCY_LOWERED_IMPACT = 'impact'              # urgency_lowered_by 새 값 — 옛 기준 최종 긴급 ∧ 새 기준 운영 값 ≠ 긴급(A4)
+URGENCY_MIRROR_PENDING = '미판정'                # urgency_v1_grade — 기록용 v1 호출 실패(A2)
+URGENCY_MIRROR_V1_CAPPED = '긴급>보통'           # urgency_v1_grade — v1 2차 확인이 내림(기록만 — 목록에 싣지 않는다, A5)
+URGENCY_MIRROR_V1_VALUES = ('긴급', '보통', '참고', URGENCY_MIRROR_V1_CAPPED, URGENCY_MIRROR_PENDING)   # DB CHECK와 같다
+URGENCY_MIRROR_V1_SITE = 'crawler.py:mirror_v1'             # 기록용 v1 1차 — 운영 v1 라벨(classify_urgency)과 섞지 않는다(A2)
+URGENCY_MIRROR_V1_CHECK_SITE = 'crawler.py:mirror_v1_check'  # 기록용 v1 2차 확인
+URGENCY_MIRROR_V1_TIMEOUT_S = 30               # 기록용 호출 하나(재시도 1회)
+URGENCY_MIRROR_V1_BUDGET_S = 90                # 실행당 기록용 v1 합계 — 넘긴 기사는 '미판정'(다음 실행들이 다시)
+URGENCY_MIRROR_REJUDGE_MAX = 20                # '미판정' 다시 판정 — 실행당 상한
+URGENCY_MIRROR_REJUDGE_H = 24                  # '미판정' 다시 판정 — 수집 뒤 이 시간 안의 행만
+_MIRROR_COLS = 'urgency_v1_grade,urgency_listed_at,urgency_list_of'   # 새 칸 셋(A3 — 실행 첫머리 존재 확인)
+_MIRROR_COLS_MARK = 'urgency_mirror_cols_alerted'                     # app_config — 칸 없음 알린 날(KST)
+_URGENCY_GRADER_RUN = [None]                   # 이번 실행의 실효 모드(main이 채운다 — 칸이 없으면 mirror도 'v1')
+_MIRROR_TAIL = [False]                         # 이번 실행에 목록·올림 복원이 도나(mirror 또는 since 72시간 안, 칸 있음)
+_MIRROR_V1 = {}                                # url → 기록용 v1 최종값(grade_urgency가 채우고 save_mirror_v1_grades가 저장 — item 키 금지)
 
 URGENCY_V2_ARM = 'H1'                          # 측정 창(설계 §5-3 선택 규칙)이 dev에서 고른 팔로 바꾼다
 # 팔(설계 §2-2). max_tokens: 추론을 끈 팔 400 / adaptive 팔 2,048(10-14 실측: adaptive medium 1,024에서도 잘림 3건).
@@ -637,12 +659,15 @@ URGENCY_V2_FALLBACK_SITE = 'crawler.py:classify_urgency_fallback'
 # 긴급 = 회사에 임팩트가 있는 새 소식. 임팩트는 이 글이 가르고 「새 소식」(재보도 정리)은 알림 단계가 가른다(urgency_repeat.py).
 # 옛 글(11-09 부록 A, 「이번 주 대응」 뜻)은 운영 후보가 아니다 — 탐침이 옛 스키마('v2')와 짝지어 견줄 때만 읽는다(_OLD 상수).
 URGENCY_V2_CRITERIA_FILE = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local_docs', '긴급도_임팩트기준_261210',
-                                        'criteria_impact_v0.3.txt')
-URGENCY_V2_CRITERIA_SHA256 = '0747494c2b01815dfbd45283852aad88c41059e17a8a0587be52c9cf2691c06f'   # v0.3(12-10) — 손질마다 측정 창이 고친다
+                                        'criteria_impact_v0.5.txt')
+# v0.5(12-11 측정 글 — 12-13 저장소 상수로, 운영자 결정 12-12 D3 ㉮). v0.3(12-10)의 지문은 0747494c… 였다 — 손질마다 측정 창이 고친다
+URGENCY_V2_CRITERIA_SHA256 = '836d047e09bcfec3ccf86bbf460e89060846fb7f757af13df77f382f2ae8d0c8'
 URGENCY_V2_CRITERIA_FILE_OLD = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'local_docs', '긴급도_내림원인_261109',
                                             'criteria_v2.txt')
 URGENCY_V2_CRITERIA_SHA256_OLD = 'aee350b9aa216e9959810367b268e2f1d3ffbb44c1e5c1972422df50f01fcce3'   # 11-09 부록 A — 옛 지문(남겨 둔다)
-URGENCY_V2_CRITERIA_TEXT = None                # 배포 창이 측정 통과 글을 **글자 그대로** 여기에(지문은 위 상수와 같아야 한다)
+# 측정 통과 글을 **글자 그대로** 저장소 모듈에(12-13 — Actions에는 local_docs가 없다). 지문은 위 상수와 같아야 한다(다르면 v2 대신 v1).
+import urgency_v2_criteria as _urgency_v2_criteria   # noqa: E402
+URGENCY_V2_CRITERIA_TEXT = _urgency_v2_criteria.CRITERIA_V05
 _URGENCY_V2_CRIT_CACHE = [None]                # None = 아직 안 읽음, '' = 못 씀(파일 없음·지문 다름)
 
 _URGENCY_V2_SCOPES = ('통신', '언저리', '타영역')
@@ -707,6 +732,7 @@ def urgency_grader_mode() -> str:
     """app_config urgency_grader의 mode. 읽기 실패·값 이상 → 이 프로세스의 마지막 값, 없으면 URGENCY_GRADER_DEFAULT(설계 §6-1)."""
     try:
         rows = sb.table('app_config').select('value').eq('key', URGENCY_GRADER_KEY).limit(1).execute().data
+        since = None
         if not rows:
             mode = URGENCY_GRADER_DEFAULT
         else:
@@ -715,12 +741,77 @@ def urgency_grader_mode() -> str:
             mode = obj.get('mode') if isinstance(obj, dict) else None
             if mode not in URGENCY_GRADER_MODES:
                 raise ValueError(f'mode 값 이상: {str(raw)[:60]}')
+            if obj.get('since'):                   # mirror 되돌림 {"mode":"v1","since":…}(D1) — 못 읽으면 꼬리 없음
+                since = _v2_ts(obj.get('since'))
         _URGENCY_GRADER_LAST[0] = mode
+        _URGENCY_GRADER_SINCE[0] = since
         return mode
     except Exception as e:
         mode = _URGENCY_GRADER_LAST[0] or URGENCY_GRADER_DEFAULT
         print(f'[긴급도 판정기] 설정 읽기 실패 — {mode}(마지막 값/기본값): {str(e)[:80]}')
         return mode
+
+
+def _mirror_cols_ok() -> bool:
+    """새 칸 셋(urgency_v1_grade·urgency_listed_at·urgency_list_of)이 있나 — 조회 한 번(A3). 실패 = 없음으로 본다."""
+    try:
+        sb.table('news_feed').select(_MIRROR_COLS).limit(1).execute()
+        return True
+    except Exception as e:
+        print(f'[거울] 새 칸 확인 실패 — 이번 실행은 v1: {str(e)[:100]}')
+        return False
+
+
+def _mirror_cols_notice() -> None:
+    """mirror인데 새 칸을 확인하지 못했을 때(칸이 없거나 그 조회가 실패) 운영자 봇 한 줄 — 하루(KST) 한 번, 보낸 뒤에만 표시.
+    실패는 삼킨다. 확인 실패면 그 실행은 v1·꼬리 끔(알림이 나가는 쪽) — 문구는 두 경우를 함께 적는다(설계 창 답 12-13)."""
+    try:
+        today = datetime.now(KST).strftime('%Y-%m-%d')
+        mk = sb.table('app_config').select('value').eq('key', _MIRROR_COLS_MARK).limit(1).execute().data or []
+        if mk and str(mk[0].get('value') or '') == today:
+            return
+        ok = notify.send_telegram('⚠️ 긴급도 판정기 mirror가 켜져 있지만 news_feed 새 칸(urgency_v1_grade·urgency_listed_at·'
+                                  'urgency_list_of)을 확인하지 못해(칸이 없거나 조회 실패) 이번 실행은 v1로 돌았습니다 — 칸이 없으면 '
+                                  '마이그레이션을 먼저 적용해 주세요(순서: 마이그레이션 → push → 스위치).',
+                                  chat_id=TELEGRAM_CHAT_ID)
+        if ok:
+            sb.table('app_config').upsert({'key': _MIRROR_COLS_MARK, 'value': today}, on_conflict='key').execute()
+    except Exception as e:
+        print(f'[거울] 칸 없음 알림 실패(무시): {str(e)[:80]}')
+
+
+def load_urgency_grader_for_run() -> str:
+    """main이 실행 첫머리에 한 번(D1 — 새 기사가 없는 실행에서도) 판정기 모드를 읽어 이번 실행의 실효 모드를 정한다.
+      · 'mirror' 또는 since 뒤 URGENCY_MIRROR_TAIL_H 안이면 새 칸 셋을 한 번 확인(A3) — 없으면 실효 모드 'v1'·꼬리 끔 + 운영자 봇 한 줄.
+      · 꼬리(_MIRROR_TAIL) = 실효 모드 mirror, 또는 되돌린 뒤 72시간 안 — 목록 발송·'impact' 복원·즉시 배달 한 번(C4)이 돈다.
+    행 없음·읽기 실패(마지막 값 없음)·모르는 값 = v1, 꼬리 끔 — 새 조회는 이 한 번뿐(save_new_items는 이 값을 쓴다)."""
+    mode = urgency_grader_mode()
+    since = _URGENCY_GRADER_SINCE[0]
+    tail = mode == 'mirror' or (mode == 'v1' and since is not None
+                                and datetime.now(timezone.utc) - since < timedelta(hours=URGENCY_MIRROR_TAIL_H))
+    if tail and not _mirror_cols_ok():
+        if mode == 'mirror':
+            _mirror_cols_notice()
+            mode = 'v1'
+        tail = False
+    _URGENCY_GRADER_RUN[0] = mode
+    _MIRROR_TAIL[0] = bool(tail)
+    if mode == 'mirror':
+        print('[거울] 판정기 mirror — 새 기준(v2)이 운영 값, 옛 기준(v1)은 기록 칸, 내린 기사는 운영자 봇 목록으로')
+    elif tail:
+        print(f'[거울] 되돌림 꼬리(since {since.isoformat()}) — 올림 복원·남은 목록만 돈다')
+    return mode
+
+
+def run_grader_mode() -> str:
+    """이번 실행의 판정기 모드 — main이 읽었으면 그 값(실효), 아니면(다른 진입점) 그 자리에서 load_urgency_grader_for_run()을 한 번
+    (새 칸 확인까지 같은 길 — 칸이 없는 mirror가 표지만 쓰고 기록 칸을 못 쓰는 일이 없게)."""
+    return _URGENCY_GRADER_RUN[0] or load_urgency_grader_for_run()
+
+
+def mirror_tail_on() -> bool:
+    """목록 발송·'impact' 복원·즉시 배달 한 번이 이번 실행에 도나(main이 정한 값 — 안 읽었으면 False)."""
+    return bool(_MIRROR_TAIL[0])
 
 
 def urgency_v2_criteria():
@@ -957,8 +1048,9 @@ def v2_reason_text(res: dict):
     return reason
 
 
-def classify_urgency_v2(title: str, content: str = '', summary: str = '', arm: str = None) -> dict:
+def classify_urgency_v2(title: str, content: str = '', summary: str = '', arm: str = None, block2: bool = True) -> dict:
     """v2 표 하나(설계 §2-1). 반환은 parse_urgency_v2 꼴 + 'ms'. 키 없음 → why 'nokey', 기준문 없음 → 'unavailable', 예외 → 'error'.
+    block2=False = 예시 블록 ② 없이(mirror — 12-11 측정 요청 그대로, A1). 기본(True)은 종전 그대로.
     ⚠️ client.messages.create는 이 함수 안에서 직접 부른다 — api_usage 라벨 'crawler.py:classify_urgency_v2'(워치독 CACHED_SITES)."""
     t0 = time.monotonic()
     if not ANTHROPIC_API_KEY:
@@ -967,7 +1059,7 @@ def classify_urgency_v2(title: str, content: str = '', summary: str = '', arm: s
     if not crit:
         return {'ok': False, 'why': 'unavailable', 'ms': 0}
     try:
-        block2 = urgency_v2_block2(title, summary, _load_feedback_rows_v2())
+        block2 = urgency_v2_block2(title, summary, _load_feedback_rows_v2()) if block2 else ''
         req = urgency_v2_request(_urgency_user_msg(title, content, summary), crit, block2, arm)
         client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY, timeout=URGENCY_V2_TIMEOUT_S, max_retries=1)
         resp = client.messages.create(**req)
@@ -1049,6 +1141,21 @@ def urgency_v2_judge(title: str, content: str = '', summary: str = '') -> dict:
     return out
 
 
+def urgency_v2_mirror_request(user_msg: str, criteria: str) -> dict:
+    """mirror의 v2 호출 인자 — 12-11 측정(tools_urgency_probe --arm H3 --schema impact --v2-block2 off)과 같은 빌더·같은 인자(A1).
+    시험(tests/test_urgency_mirror.py)이 측정 결과 파일의 요청 열쇠와 대조한다."""
+    return urgency_v2_request(user_msg, criteria, '', URGENCY_MIRROR_ARM, 'impact')
+
+
+def urgency_v2_mirror_judge(title: str, content: str = '', summary: str = '') -> dict:
+    """mirror의 기사 하나 v2 판정 — 표 하나(측정이 표 하나였다), 팔 H3, 예시 블록 ② 없음(A1 — 운영자의 올림·내림에서 배우지 않는다).
+    잘린 답·모순·실패는 combine 결과 ok False → 부르는 쪽이 v1-fallback(알림이 나가는 쪽). 던지지 않는다."""
+    v = classify_urgency_v2(title, content, summary, arm=URGENCY_MIRROR_ARM, block2=False)
+    out = combine_v2_votes([v])
+    out['ms'] = (v or {}).get('ms', 0) if isinstance(v, dict) else 0
+    return out
+
+
 def _v2_run_start(jobs: list, judge) -> dict:
     """v2 판정을 기사 병렬(URGENCY_V2_WORKERS)로 건다 — jobs = [(열쇠, 제목, 본문, 요약)]. 반환 = _v2_run_collect에 넘길 손잡이.
     차단기: 장치 실패(combine 결과 breaker) 기사가 URGENCY_V2_MAX_FAIL에 이르면 아직 시작 안 한 기사는 'breaker'. 예산을 넘겨 시작하는
@@ -1081,6 +1188,11 @@ def _v2_run_start(jobs: list, judge) -> dict:
             _load_feedback_rows_v2()
         except Exception:
             pass
+    elif judge is urgency_v2_mirror_judge:      # mirror는 블록 ②가 없다 — 기준문만
+        try:
+            urgency_v2_criteria()
+        except Exception:
+            pass
     try:
         h['pool'] = ThreadPoolExecutor(max_workers=URGENCY_V2_WORKERS)
         for job in jobs:
@@ -1104,6 +1216,126 @@ def _v2_run_collect(h: dict) -> dict:
             out[key] = {'ok': False, 'why': 'budget'}
         except Exception as e:
             out[key] = {'ok': False, 'why': 'error', 'breaker': True, 'detail': str(e)[:100]}
+    if h.get('pool'):
+        try:
+            h['pool'].shutdown(wait=False, cancel_futures=True)
+        except Exception:
+            pass
+    return out
+
+
+# ── mirror 기록용 v1(14-11 A2) ──────────────────────────────────────────────────────────────────────────
+# 요청은 운영 v1과 바이트 같다(1차 = classify_urgency, 2차 = urgency_second_check — tests/test_urgency_mirror.py가 두 요청을 대조).
+# 다른 것: api_usage 라벨(mirror_v1 · mirror_v1_check), 실행 집계(_URGENCY_CHECK_RUN)·차단기·changed_n/hits에 섞지 않음,
+# 실패는 낱말 폴백이 아니라 '미판정'(24시간 안 다음 실행들이 다시), 호출당 30초 · 실행 합계 90초. 운영 값·알림에는 쓰지 않는다.
+def mirror_v1_record(title: str, content: str = '', summary: str = '') -> str:
+    """옛 기준(v1)의 1차 → (긴급이면) 2차 확인 결과: '긴급' | '보통' | '참고' | '긴급>보통'(2차 확인이 내림) | '미판정'(호출·해석 실패).
+    낱말 min 하한은 부르는 쪽(_mirror_v1_final). 2차 확인은 URGENCY_CHECK_MODE 'on'일 때만(운영 v1과 같은 뜻 — 'shadow'·'off'면 긴급 그대로).
+    유사 사례 블록에 사람의 즉시대응 사례가 있으면 운영처럼 2차를 건너뛰고 긴급. 던지지 않는다."""
+    if not ANTHROPIC_API_KEY:
+        return URGENCY_MIRROR_PENDING
+    um = _urgency_user_msg(title, content, summary)
+    try:
+        client = anthropic.Anthropic(api_key=ANTHROPIC_API_KEY, timeout=URGENCY_MIRROR_V1_TIMEOUT_S, max_retries=1)
+        sys_blocks = [{'type': 'text', 'text': _URGENCY_SYSTEM + _feedback_fixed_block(),
+                       'cache_control': {'type': 'ephemeral', 'ttl': '1h'}}]
+        similar = _feedback_similar_block(title)
+        if similar:
+            sys_blocks.append({'type': 'text', 'text': similar})
+        with api_usage.site_label(URGENCY_MIRROR_V1_SITE):
+            resp = client.messages.create(**_urgency_call_kw(
+                max_tokens=10,
+                system=sys_blocks,
+                messages=[{'role': 'user', 'content': um}],
+            ))
+        answer = resp.content[0].text.strip()
+        first = next((_AI_PRIORITY_MAP[k] for k in _AI_PRIORITY_MAP if k in answer), '참고')   # classify_urgency와 같은 읽기
+    except Exception as e:
+        print(f'  [거울 v1] 1차 실패(미판정): {title[:30]}… {str(e)[:80]}')
+        return URGENCY_MIRROR_PENDING
+    if first != '긴급' or URGENCY_CHECK_MODE != 'on':
+        return first
+    if _similar_has_human_urgent(similar):           # 운영 2차 확인의 ⓑ 건너뜀과 같다
+        return '긴급'
+    try:
+        sys2 = [{'type': 'text', 'text': _URGENCY_CHECK_SYSTEM + _feedback_fixed_block(),
+                 'cache_control': {'type': 'ephemeral', 'ttl': '1h'}}]
+        if similar:
+            sys2.append({'type': 'text', 'text': similar})
+        with api_usage.site_label(URGENCY_MIRROR_V1_CHECK_SITE):
+            resp2 = client.messages.create(**_urgency_call_kw(
+                max_tokens=150,
+                system=sys2,
+                messages=[{'role': 'user', 'content': um}],
+                tools=[_URGENCY_CHECK_TOOL],
+                tool_choice={'type': 'tool', 'name': 'record_urgency'},
+            ))
+        got = _parse_urgency_check(resp2)
+    except Exception as e:
+        print(f'  [거울 v1] 2차 실패(미판정): {title[:30]}… {str(e)[:80]}')
+        return URGENCY_MIRROR_PENDING
+    if got is None:
+        return URGENCY_MIRROR_PENDING
+    return URGENCY_MIRROR_V1_CAPPED if got['scope'] == '타영역' else '긴급'
+
+
+def _mirror_v1_final(raw: str, hit) -> str:
+    """기록용 v1 값 + 낱말 min 하한 → 기록 칸 값(1차 → 2차 → min 하한 순서, 운영 v1과 같다). '긴급>보통'은 보통으로 하한을 보고,
+    하한이 올리지 않으면 그대로 둔다. set 적중은 부르는 쪽이 다루고, '미판정'은 그대로."""
+    if raw == URGENCY_MIRROR_PENDING or not hit or hit.get('mode') != 'min':
+        return raw
+    base = '보통' if raw == URGENCY_MIRROR_V1_CAPPED else raw
+    val, _, _changed = urgency_rules.combine(hit, base)
+    if raw == URGENCY_MIRROR_V1_CAPPED and val == base:
+        return raw
+    return val
+
+
+def _mirror_v1_start(jobs: list, record) -> dict:
+    """기록용 v1을 기사 병렬로 건다(v2와 나란히 — 알림 경로 지연을 늘리지 않게). jobs = [(열쇠, 제목, 본문, 요약)].
+    예산(URGENCY_MIRROR_V1_BUDGET_S, 시작부터)을 넘겨 시작하는 기사는 '미판정'. 차단기 없음(실패는 '미판정' — 운영 값과 무관)."""
+    h = {'t0': time.monotonic(), 'futs': {}, 'pool': None}
+    if not jobs:
+        return h
+    from concurrent.futures import ThreadPoolExecutor
+
+    def work(job):
+        _key, title, content, summary = job
+        if time.monotonic() - h['t0'] > URGENCY_MIRROR_V1_BUDGET_S:
+            return URGENCY_MIRROR_PENDING
+        try:
+            r = record(title, content, summary)
+        except Exception:
+            r = URGENCY_MIRROR_PENDING
+        return r if r in URGENCY_MIRROR_V1_VALUES else URGENCY_MIRROR_PENDING
+    if record is mirror_v1_record:              # 고정 피드백 블록은 실행당 한 번 — 병렬 첫 호출들이 같은 조회를 겹쳐 하지 않게 미리
+        try:
+            _feedback_fixed_block()
+        except Exception:
+            pass
+    try:
+        h['pool'] = ThreadPoolExecutor(max_workers=URGENCY_V2_WORKERS)
+        for job in jobs:
+            h['futs'][job[0]] = h['pool'].submit(work, job)
+    except Exception as e:
+        print(f'[거울 v1] 병렬 준비 실패(그 기사들은 미판정): {str(e)[:80]}')
+    return h
+
+
+def _mirror_v1_collect(h: dict) -> dict:
+    """손잡이 → {열쇠: 기록값}. 예산이 지나도 안 끝난 기사는 '미판정'(기다리지 않고 버린다)."""
+    from concurrent.futures import TimeoutError as _FutTimeout
+    out = {}
+    if not h:
+        return out
+    deadline = h['t0'] + URGENCY_MIRROR_V1_BUDGET_S
+    for key, f in (h.get('futs') or {}).items():
+        try:
+            out[key] = f.result(timeout=max(0.0, deadline - time.monotonic()))
+        except _FutTimeout:
+            out[key] = URGENCY_MIRROR_PENDING
+        except Exception:
+            out[key] = URGENCY_MIRROR_PENDING
     if h.get('pool'):
         try:
             h['pool'].shutdown(wait=False, cancel_futures=True)
@@ -2718,7 +2950,7 @@ _INSERTED_IDS: dict = {}
 # ═══════════════════════════════════════════════════════
 
 def grade_urgency(valid: list, rules: list, classify=None, team_rules=None, check=None, propagate=None,
-                  v2=None, grader=None) -> dict:
+                  v2=None, grader=None, mirror_v1=None) -> dict:
     """⑤ 긴급도 — 공통 낱말 규칙(#216) + Haiku 판정을 합쳐 item['urgency'/'importance'/'urgency_rule']을 채운다.
     규칙은 AI보다 먼저 맞춰 본다(제목 + 네이버 요약만, 본문 금지). set 적중 = 그 값, AI 콜 생략 /
     min 적중 = AI를 돌린 뒤 하한만(max) / 적중 id는 값이 안 바뀌어도 urgency_rule에 남긴다(출처 표시·사내 정본).
@@ -2744,7 +2976,12 @@ def grade_urgency(valid: list, rules: list, classify=None, team_rules=None, chec
     (그림자는 v1 루프와 나란히, v2는 루프 전에 모은다). v2 성공 = 그 등급, 타영역이면 min(등급, 보통)(올리지 않는다), 그 뒤 낱말 min 하한.
     실패한 기사만 v1 경로(라벨 classify_urgency_fallback) + 2차 확인. 저장 칸(모든 행에 키): urgency_grader('rule'|'v1'|'v2'|'v1-fallback') ·
     urgency_v2_scope/_grade/_basis·urgency_reason(v2가 판정한 행) · urgency_lowered_by('check'|'propagate'|None) · urgency_event_of.
-    2차 확인 네 칸은 v2에서 **v2 등급이 긴급(즉시대응)인 행에만** v2 출력으로(「check 칸 있음 = 1차 긴급이었다」 뜻 불변), 그림자면 v1 그대로."""
+    2차 확인 네 칸은 v2에서 **v2 등급이 긴급(즉시대응)인 행에만** v2 출력으로(「check 칸 있음 = 1차 긴급이었다」 뜻 불변), 그림자면 v1 그대로.
+    capped(영역 상한으로 내림)는 낱말 min 하한 **뒤에도** 긴급이 아닐 때만(14-11 A-5 — 하한이 긴급으로 되돌린 기사에 표지가 남지 않게).
+    mirror(14절, 2026-12-13): 운영 값은 'v2'와 같은 길(v2 팔 = urgency_v2_mirror_judge — H3·블록 ② 없음), 같은 기사에 기록용 v1(mirror_v1 —
+    기본 mirror_v1_record, 시험은 넘겨야 돈다)을 v2와 나란히 건다. 기록값은 _MIRROR_V1[url](저장은 save_mirror_v1_grades — upsert 행 키 아님, A3).
+    표지: v2가 영역 상한으로 내림 = 'check'(A4 우선) / v1 최종 긴급 ∧ 운영 값 ≠ 긴급 = 'impact'. v1 2차 확인이 내린 기사('긴급>보통')는 표지 없음(A5).
+    v2 실패 기사는 'v2' 모드처럼 v1-fallback(그 운영 v1 값이 기록값)."""
     production = classify is None
     if check is None and classify is None and URGENCY_CHECK_MODE in ('shadow', 'on'):
         check = urgency_second_check
@@ -2752,9 +2989,13 @@ def grade_urgency(valid: list, rules: list, classify=None, team_rules=None, chec
         propagate = propagate_shadow_judge
     grader = grader if grader in URGENCY_GRADER_MODES else 'v1'
     if grader != 'v1' and v2 is None:
-        v2 = urgency_v2_judge if production else None
-    if v2 is None:
+        v2 = (urgency_v2_mirror_judge if grader == 'mirror' else urgency_v2_judge) if production else None
+    if grader == 'mirror' and mirror_v1 is None:
+        mirror_v1 = mirror_v1_record if production else None
+    if v2 is None or (grader == 'mirror' and mirror_v1 is None):
         grader = 'v1'
+    mirror = grader == 'mirror'
+    _MIRROR_V1.clear()
     apply_cap = URGENCY_CHECK_MODE == 'on'
     prop_on = PROPAGATE_MODE == 'on'
     omnibus = _propagate_omnibus_active()
@@ -2770,22 +3011,29 @@ def grade_urgency(valid: list, rules: list, classify=None, team_rules=None, chec
     _URGENCY_V2_RUN['mode'] = grader
     prop_cands = []                                         # 내림 전파 그림자 후보(#327) — 루프 뒤 한 번에
     prop_hit = {}                                           # id(기사) → 낱말 규칙 적중(전파 on 뒤 min 하한을 다시 건다)
-    pre_hits, v2h, v2_res = None, None, {}
+    pre_hits, v2h, v2_res, m1_res = None, None, {}, {}
     if grader != 'v1':                                      # v2 판정을 먼저 건다(규칙 set 기사는 AI 없음 — v1과 같다)
         pre_hits = [urgency_rules.match_urgency_rules(rules, it.get('title', ''), _URGENCY_SUMMARY.get(it.get('url', ''), ''))
                     for it in valid]
         jobs = [(n, it.get('title', ''), it.get('content', '') or '', _URGENCY_SUMMARY.get(it.get('url', ''), ''))
                 for n, it in enumerate(valid) if not (pre_hits[n] and pre_hits[n]['mode'] == 'set')]
         v2h = _v2_run_start(jobs, v2)
-        if grader == 'v2':
+        m1h = None
+        if mirror:                                          # 기록용 v1 — 낱말 하한이 긴급이면 어차피 긴급(호출 없음, 운영 2차 확인 ⓐ와 같다)
+            # v2와 나란히 건다(알림 경로를 늘리지 않게) — v2가 실패할 기사는 미리 모르므로 그 기사에도 불리고, 그 기록은 버린다
+            # (v1-fallback 행의 기록 = 운영 v1 값). 드문 경우의 Haiku 4.5 한 번 — 캐시 접두는 운영 1차와 같다.
+            m1h = _mirror_v1_start([j for j in jobs if not (pre_hits[j[0]] and pre_hits[j[0]]['level'] == '긴급')], mirror_v1)
+        if grader in ('v2', 'mirror'):
             v2_res = _v2_run_collect(v2h)
+        if mirror:
+            m1_res = _mirror_v1_collect(m1h)
     for n, item in enumerate(valid):
         url = item.get('url', '')
         summary = _URGENCY_SUMMARY.get(url, '')
         hit = pre_hits[n] if pre_hits is not None else urgency_rules.match_urgency_rules(rules, item.get('title', ''), summary)
         res = None                                          # 2차 확인 결과(부른 경우만)
         capped = None
-        v2r = v2_res.get(n) if grader == 'v2' else None
+        v2r = v2_res.get(n) if grader in ('v2', 'mirror') else None
         if hit and hit['mode'] == 'set':
             val = hit['level']                              # 공통 AI 생략
             skipped_ai += 1
@@ -2797,14 +3045,14 @@ def grade_urgency(valid: list, rules: list, classify=None, team_rules=None, chec
             cap_scope = v2r['scope'] == '타영역' and v2r.get('basis') != URGENCY_V2_MEET
             if cap_scope and _URGENCY_V2_RANK[val] > _URGENCY_V2_RANK['보통']:
                 val = '보통'
-            if v2r['grade'] == '긴급':                      # check 칸 = 1차(v2) 긴급 행에만, capped = 긴급 ∧ 타영역(만남 제외)
-                res = {'scope': v2r['scope'], 'grade': v2r['grade'], 'basis': v2r['basis']}
-                capped = cap_scope
             if hit:                                         # min — v2 값(영역 상한 뒤)에 하한
                 val, _, changed = urgency_rules.combine(hit, val)
                 changed_n += int(changed)
+            if v2r['grade'] == '긴급':                      # check 칸 = 1차(v2) 긴급 행에만, capped = 긴급 ∧ 타영역(만남 제외)
+                res = {'scope': v2r['scope'], 'grade': v2r['grade'], 'basis': v2r['basis']}
+                capped = cap_scope and val != '긴급'        # 낱말 하한이 긴급으로 되돌렸으면 내린 것이 아니다(14-11 A-5)
         else:
-            if grader == 'v2':                              # v2 실패한 기사 — v1 경로 그대로(1차 라벨만 폴백으로)
+            if grader in ('v2', 'mirror'):                  # v2 실패한 기사 — v1 경로 그대로(1차 라벨만 폴백으로)
                 item['urgency_grader'] = 'v1-fallback'
                 with api_usage.site_label(URGENCY_V2_FALLBACK_SITE):
                     val = classify(item.get('title', ''), item.get('content', '') or '', summary)
@@ -2852,7 +3100,20 @@ def grade_urgency(valid: list, rules: list, classify=None, team_rules=None, chec
         item['urgency_v2_grade'] = v2r['grade'] if ok2 else None
         item['urgency_v2_basis'] = v2r['basis'] if ok2 else None
         item['urgency_reason'] = v2_reason_text(v2r) if ok2 else None     # impact가 있으면 「[공통] 이유」 꼴
-        item['urgency_lowered_by'] = 'check' if capped else None
+        lowered = 'check' if capped else None
+        if mirror:                                          # 기록용 v1 최종값(1차 → 2차 → min 하한) + 'impact' 표지(A2·A4·A5)
+            if item['urgency_grader'] == 'v2':
+                v1rec = _mirror_v1_final(m1_res.get(n, URGENCY_MIRROR_PENDING)
+                                         if not (hit and hit['level'] == '긴급') else '긴급', hit)
+                if not capped and val != '긴급' and v1rec == '긴급':
+                    lowered = URGENCY_LOWERED_IMPACT
+            elif item['urgency_grader'] == 'rule':
+                v1rec = val                                 # set 규칙 — 두 기준이 같다
+            else:                                           # v1-fallback — 운영 값이 곧 v1(2차 확인이 내렸으면 그 표시)
+                v1rec = URGENCY_MIRROR_V1_CAPPED if (capped and val != '긴급') else val
+            if url:
+                _MIRROR_V1[url] = v1rec
+        item['urgency_lowered_by'] = lowered
         item['urgency_event_of'] = None
         # 내림 전파 그림자 두 칸(#327) — 모든 행에 키, 루프 뒤 propagate가 판정한 행만 채운다. 후보 = 최종 긴급인 AI 판정 기사
         # (set 규칙은 AI 없음, 낱말 하한 긴급은 어차피 긴급 — 2차 확인과 같은 건너뜀; 사람 즉시대응 사례는 propagate가 건너뛴다)
@@ -2879,6 +3140,12 @@ def grade_urgency(valid: list, rules: list, classify=None, team_rules=None, chec
                 item['urgency_v2_basis'], item['urgency_reason'] = r['basis'], v2_reason_text(r)
     if grader != 'v1':
         _v2_tally(v2_res, _URGENCY_V2_RUN)
+    if mirror:
+        vals = list(_MIRROR_V1.values())
+        print(f"[거울] 옛 기준 기록 {len(vals)}건(긴급 {vals.count('긴급')} · 2차 확인 내림 {vals.count(URGENCY_MIRROR_V1_CAPPED)}"
+              f" · 미판정 {vals.count(URGENCY_MIRROR_PENDING)}) · 새 기준이 내림 impact "
+              f"{sum(1 for it in valid if it.get('urgency_lowered_by') == URGENCY_LOWERED_IMPACT)} · 영역 상한 "
+              f"{sum(1 for it in valid if it.get('urgency_lowered_by') == 'check' and it.get('urgency_grader') == 'v2')}")
     if prop_cands:
         if prop_on:
             _grade_propagate_on(prop_cands, propagate, prop_hit)
@@ -3056,8 +3323,10 @@ def _v2_log_and_save(run: dict, save: bool = True) -> None:
 
 def urgency_v2_daily_notice(grader: str) -> bool:
     """v2 판정기가 켜졌거나 그림자일 때 하루 한 번(KST 06시 뒤 첫 실행) 어제 집계를 운영자 봇 한 줄로(설계 §2-1·§6-3).
-    보낸 뒤에만 표시(app_config urgency_v2_notice_alerted = 어제 날짜). v1이면 조회도 안 한다. 실패는 삼킨다."""
-    if grader == 'v1':
+    보낸 뒤에만 표시(app_config urgency_v2_notice_alerted = 어제 날짜). v1이면 조회도 안 한다. 실패는 삼킨다.
+    mirror 꼬리(mirror 또는 되돌린 뒤 72시간)면 거울 부분(_mirror_daily_text — 14-11 B4)을 붙인다(v2 집계가 없는 날도 그것만)."""
+    tail = mirror_tail_on()
+    if grader == 'v1' and not tail:
         return False
     try:
         now_kst = datetime.now(KST)
@@ -3071,16 +3340,22 @@ def urgency_v2_daily_notice(grader: str) -> bool:
         raw = rows[0].get('value') if rows else None
         allv = json.loads(raw) if isinstance(raw, str) and raw else {}
         d = allv.get(yday)
-        if not d or not d.get('target'):
+        extra = _mirror_daily_text(now_kst) if tail else ''
+        if (not d or not d.get('target')) and not extra:
             return False
-        fails = {k[5:]: v for k, v in d.items() if k.startswith('fail_')}
-        nf = sum(fails.values())
-        avg = d.get('ms_sum', 0) / max(1, d.get('ms_n', 0))
-        mode = '그림자(운영 등급은 v1)' if d.get('mode') == 'shadow' else '켬'
-        text = (f"📊 v2 판정기 {mode} — {yday} AI 판정 {d['target']}건 · v2 긴급 {d.get('v2_urgent', 0)}(운영 긴급 {d.get('prod_urgent', 0)}) · "
-                f"실패 {nf}({nf / d['target']:.1%})" + (f" [{', '.join(f'{k} {v}' for k, v in sorted(fails.items()))}]" if fails else '')
-                + f" · 모순 {d.get('contradict', 0)}({d.get('contradict', 0) / d['target']:.1%}) · 차단기 걸린 실행 {d.get('breaker_runs', 0)}"
-                + f" · 예산 초과 {fails.get('budget', 0)} · 평균 {avg:.0f}ms · 실행 {d.get('runs', 0)}")
+        parts = []
+        if d and d.get('target'):
+            fails = {k[5:]: v for k, v in d.items() if k.startswith('fail_')}
+            nf = sum(fails.values())
+            avg = d.get('ms_sum', 0) / max(1, d.get('ms_n', 0))
+            mode = {'shadow': '그림자(운영 등급은 v1)', 'mirror': '거울(운영 = 새 기준, 옛 기준은 기록)'}.get(d.get('mode'), '켬')
+            parts.append(f"📊 v2 판정기 {mode} — {yday} AI 판정 {d['target']}건 · v2 긴급 {d.get('v2_urgent', 0)}(운영 긴급 {d.get('prod_urgent', 0)}) · "
+                         f"실패 {nf}({nf / d['target']:.1%})" + (f" [{', '.join(f'{k} {v}' for k, v in sorted(fails.items()))}]" if fails else '')
+                         + f" · 모순 {d.get('contradict', 0)}({d.get('contradict', 0) / d['target']:.1%}) · 차단기 걸린 실행 {d.get('breaker_runs', 0)}"
+                         + f" · 예산 초과 {fails.get('budget', 0)} · 평균 {avg:.0f}ms · 실행 {d.get('runs', 0)}")
+        if extra:
+            parts.append(extra)
+        text = '\n'.join(parts)
         ok = notify.send_telegram(text, chat_id=TELEGRAM_CHAT_ID)
         if ok:
             sb.table('app_config').upsert({'key': URGENCY_V2_NOTICE_MARK, 'value': yday}, on_conflict='key').execute()
@@ -3283,8 +3558,9 @@ def save_new_items(items: list, existing_data: tuple) -> list:
     #        없으면 wait_body)만 만들고(저장은 아래 save_sentence_verdict_rows), Haiku 판정과 팀 행 고침은 같은 실행의
     #        main() 끝 process_open_sentence_verdicts(긴급 알림·구독자 큐 뒤)가 한다 — 알림 경로에 AI 지연을 넣지 않는다.
     #    ⑤-4 내림 전파 그림자(#327) — 운영자가 72시간 안에 내린 기사와 같은 계기인지 재보도 대조로 보고 두 칸만 채운다(등급 불변).
-    #    ⑤-5 판정기 스위치(v2 재설계 2026-11-09) — app_config urgency_grader(v1|shadow|v2), 기본·읽기 실패 = v1(지금 운영 그대로)
-    grade_urgency(valid, load_urgency_rules(), team_rules=load_team_urgency_rules(), grader=urgency_grader_mode())
+    #    ⑤-5 판정기 스위치(v2 재설계 2026-11-09) — app_config urgency_grader(v1|shadow|v2|mirror), 기본·읽기 실패 = v1(지금 운영 그대로).
+    #        main이 실행 첫머리에 한 번 읽은 실효 값(load_urgency_grader_for_run — mirror인데 새 칸이 없으면 v1)을 쓴다(14-11 D1).
+    grade_urgency(valid, load_urgency_rules(), team_rules=load_team_urgency_rules(), grader=run_grader_mode())
     queue_new_sentence_candidates(valid, load_team_urgency_rules())
 
     try:
@@ -3302,9 +3578,34 @@ def save_new_items(items: list, existing_data: tuple) -> list:
     print(f'[저장] {len(valid)}건 저장 완료 (긴급 {urgent_count}건)')
     inserted = getattr(res, 'data', None)
     _remember_inserted(inserted)             # 팀 알림 후보(#252) — 응답 행만
+    save_mirror_v1_grades(inserted)          # mirror 기록 칸(A3 — upsert 밖 UPDATE). mirror가 아니면 _MIRROR_V1이 비어 조회 0
     save_sentence_verdict_rows(inserted)     # 판정 기록 먼저 — 팀 행(아래)은 이 판정에서 나온 값이다(#251)
     save_team_rule_rows(inserted)
     return valid
+
+
+def save_mirror_v1_grades(inserted) -> int:
+    """mirror 기록용 v1 값(_MIRROR_V1, url → 값) → news_feed.urgency_v1_grade. 새로 저장된 행(upsert 응답)만, 값마다 UPDATE 한 번
+    (최대 다섯 번). 저장(upsert) 뒤 따로 쓰는 것은 새 칸을 upsert 행 키에 넣지 않으려는 것(14-11 A3 — 칸이 없으면 수집 저장 전체가 실패한다).
+    반환 = 쓴 행 수. 실패는 로그만(fail-open — 그 행은 기록 칸이 비고, 'impact' 표지는 upsert 행에 이미 들어갔다)."""
+    if not _MIRROR_V1:
+        return 0
+    groups = {}
+    for r in inserted or []:
+        if isinstance(r, dict) and r.get('id') and r.get('url') in _MIRROR_V1:
+            groups.setdefault(_MIRROR_V1[r['url']], []).append(r['id'])
+    n = 0
+    for val, ids in groups.items():
+        if val not in URGENCY_MIRROR_V1_VALUES:
+            continue
+        try:
+            sb.table('news_feed').update({'urgency_v1_grade': val}).in_('id', ids).execute()
+            n += len(ids)
+        except Exception as e:
+            print(f'[거울] 옛 기준 기록 저장 실패({val} {len(ids)}건, 무시): {str(e)[:100]}')
+    if n:
+        print(f'[거울] 옛 기준 기록 {n}건 저장')
+    return n
 
 
 def _remember_inserted(inserted) -> None:
@@ -6241,6 +6542,15 @@ def _down_markup(pairs) -> dict:
     return {'inline_keyboard': [btns[i:i + OPERATOR_BUTTONS_PER_ROW] for i in range(0, len(btns), OPERATOR_BUTTONS_PER_ROW)]}
 
 
+def _up_markup(pairs) -> dict:
+    """[(번호, news_id)] → 올림 키보드(한 줄 4개, 「⬆ N」 · urg|up|<id> — 44바이트). mirror 목록·학습 기록 없는 올림 경고에만(14-11 B3·C5).
+    내림 버튼 스위치(operator_buttons)와 무관 — 판정기 스위치(mirror 꼬리)를 따른다(14-12). 버튼이 없으면 None."""
+    btns = [{'text': f'⬆ {n}', 'callback_data': f'urg|up|{nid}'} for n, nid in pairs if nid]
+    if not btns:
+        return None
+    return {'inline_keyboard': [btns[i:i + OPERATOR_BUTTONS_PER_ROW] for i in range(0, len(btns), OPERATOR_BUTTONS_PER_ROW)]}
+
+
 def _button_chunks(sizes: list, fixed: int) -> list:
     """항목별 글자 수 → 통 목록(항목 번호 목록). 한 통 = 8건과 3,500자(fixed = 머리·꼬리) 중 먼저 닿는 쪽 — 넘치는 항목 하나는 혼자 한 통."""
     chunks, cur, cur_len = [], [], fixed
@@ -7557,6 +7867,17 @@ _RESTORE_COLS = 'id,title,url,source,tags,urgency,published_at,origin,created_at
 _RESTORE_MARK = '[복원] 2차 확인 되돌림'   # subscriber_alert_log.shared_keywords — 이 경로로 나간 단위 행
 _RESTORE_MARK_PROPAGATE = '[복원] 내림 전파 되돌림'   # 전파(on)로 내린 기사를 관리자가 다시 올린 단위 행(설계 §3-1 — 사내에 알린 뒤 쓰인다)
 _RESTORE_COLS_ON = _RESTORE_COLS + ',urgency_lowered_by'   # 전파 on일 때만(그림자면 조회 글자 그대로)
+# mirror(14-11 C5·C7·C4) — 꼬리(mirror 또는 되돌린 뒤 72시간)일 때만 조회 글자가 바뀐다(꺼짐이면 #268 그대로)
+_RESTORE_MARK_MIRROR = '[복원] 새 기준 내림 되돌림'   # 운영자가 올린 새 기준 내림 기사(표지 impact·check, urgency_grader 'v2')의 단위 행
+_RESTORE_COLS_MIRROR = ',urgency_grader,urgency_v1_grade'
+MIRROR_RAISE_NOTE_H = 12           # 발행 뒤 이만큼 지난 기사를 올리면 구독자 알림에 「⏱ 발행 MM-DD HH:MM」 한 줄(C7 — 복원 큐 행에만)
+MIRROR_RECENT_RESTORE_MIN = 20     # 최근 이 분 안에 복원 도장이 있으면 그 실행에서도 즉시 배달 한 번(C4 — 발송 보류 뒤 한 시간 밀림 방지)
+_MIRROR_NOFB_MARK = 'urgency_mirror_nofb_warned'   # app_config — {news_id: ISO} 「올렸는데 학습 기록이 없어 안 나감」 알린 기사(기사당 한 번)
+
+
+def _mirror_row(it: dict) -> bool:
+    """새 기준(v2)이 내린 기사인가 — 표지 impact·check ∧ urgency_grader 'v2'(복원 조회가 꼬리일 때만 두 칸을 읽는다)."""
+    return it.get('urgency_grader') == 'v2' and it.get('urgency_lowered_by') in (URGENCY_LOWERED_IMPACT, 'check')
 
 
 def _capped_line_head(it: dict) -> str:
@@ -7567,8 +7888,10 @@ def _capped_line_head(it: dict) -> str:
 def send_check_capped_notice(items: list) -> bool:
     """① 이번 실행에 2차 확인이 내린 기사(urgency_check_capped) → 운영자 봇 한 메시지, 기사마다 한 줄. 없으면 안 보낸다.
     운영자 긴급 알림(send_telegram)과 따로 — 억제(#44)·24시간 거름 없이 내린 기사 전부. 실패는 로그만(fail-open).
-    v2 판정기(2026-11-09)가 영역 상한으로 내린 기사도 같은 칸(capped)이라 여기로 온다 — 줄 머리만 다르다."""
-    capped = [i for i in items or [] if i.get('urgency_check_capped')]
+    v2 판정기(2026-11-09)가 영역 상한으로 내린 기사도 같은 칸(capped)이라 여기로 온다 — 줄 머리만 다르다.
+    mirror(14-11 A5·14-3 9)에서는 v2가 판정한 기사의 줄은 여기로 오지 않는다 — 「🔽 새 기준이 내린 기사」 목록(⬆ 버튼)이 맡는다(v1-fallback 기사는 그대로)."""
+    capped = [i for i in items or [] if i.get('urgency_check_capped')
+              and not (_URGENCY_GRADER_RUN[0] == 'mirror' and i.get('urgency_grader') == 'v2')]
     if not capped or not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
         return False
     import html as _html
@@ -7663,18 +7986,23 @@ def _restore_lowered_query(since: str):
     # importance_feedback의 사람 값이 긴급)가 있을 때만 복원한다(restore_raised_checks가 거른다 — 소급 도구·다른 쓰기가 올린 것을
     # 사람 복원으로 읽지 않게, 설계 §3-2.9㉢). 둘 다 꺼져 있으면 조회 글자는 #268 그대로다.
     lower_on = _repeat_mode()['lower'] == 'on'
-    if PROPAGATE_MODE == 'on' or lower_on:
+    tail = mirror_tail_on()          # mirror(14-11 C5): 'impact' 표지도 후보 — v2 행은 restore_raised_checks가 사람 증거로 거른다
+    if PROPAGATE_MODE == 'on' or lower_on or tail:
         conds = ['urgency_check_capped.eq.true']
         if PROPAGATE_MODE == 'on':
             conds.append('urgency_lowered_by.eq.propagate')
         if lower_on:
             conds.append('urgency_lowered_by.eq.' + urgency_rules.LOWERED_REPEAT)
-        return sb.table('news_feed').select(_RESTORE_COLS_ON).or_(','.join(conds))
+        if tail:
+            conds.append('urgency_lowered_by.eq.' + URGENCY_LOWERED_IMPACT)
+        return sb.table('news_feed').select(_RESTORE_COLS_ON + (_RESTORE_COLS_MIRROR if tail else '')).or_(','.join(conds))
     return sb.table('news_feed').select(_RESTORE_COLS).eq('urgency_check_capped', True)
 
 
 def _restore_line(it: dict) -> str:
-    """🔼 운영자 줄 — 전파·재보도로 내린 기사의 되돌림은 문구를 가른다."""
+    """🔼 운영자 줄 — 전파·재보도·새 기준으로 내린 기사의 되돌림은 문구를 가른다."""
+    if _mirror_row(it):
+        return f'🔼 다시 긴급(새 기준 내림 되돌림) — 구독자에게 보냄: {it.get("title", "")}'
     if it.get('urgency_lowered_by') == 'propagate':
         return f'🔼 다시 긴급(내림 전파 되돌림) — 구독자에게 보냄: {it.get("title", "")}'
     if it.get('urgency_lowered_by') == urgency_rules.LOWERED_REPEAT:
@@ -7684,7 +8012,9 @@ def _restore_line(it: dict) -> str:
 
 def _restore_mark_of(it: dict) -> str:
     """복원 단위 행 마크 — 전파(on)로 내린 기사면 「[복원] 내림 전파 되돌림」, 재보도로 내린 기사면 「[복원] 재보도 내림 되돌림」,
-    아니면 종전 「[복원] 2차 확인 되돌림」."""
+    아니면 종전 「[복원] 2차 확인 되돌림」. 새 기준(mirror v2)이 내린 기사면 「[복원] 새 기준 내림 되돌림」(`[리마인드`로 시작하지 않는다)."""
+    if _mirror_row(it):
+        return _RESTORE_MARK_MIRROR
     if it.get('urgency_lowered_by') == urgency_rules.LOWERED_REPEAT:
         return REPEAT_RESTORE_MARK
     return _RESTORE_MARK_PROPAGATE if it.get('urgency_lowered_by') == 'propagate' else _RESTORE_MARK
@@ -7756,12 +8086,15 @@ def restore_raised_checks() -> int:
     try:
         since = (datetime.now(timezone.utc) - timedelta(hours=URGENCY_RESTORE_LOOKBACK_H)).isoformat()
         lower_on = _repeat_mode()['lower'] == 'on'
+        tail = mirror_tail_on()
         rows = _restore_lowered_query(since).eq('urgency', '긴급') \
             .is_('urgency_check_restored_at', 'null').is_('origin', 'null').gte('created_at', since) \
-            .order('created_at').limit(URGENCY_RESTORE_MAX * (3 if lower_on else 1)).execute().data or []
+            .order('created_at').limit(URGENCY_RESTORE_MAX * (3 if (lower_on or tail) else 1)).execute().data or []
     except Exception as e:
         print(f'[2차 확인 복원] 조회 실패(무시 — 다음 실행에서 다시): {str(e)[:100]}')
         return 0
+    if tail:
+        rows = _mirror_restore_filter(rows)    # 새 기준이 내린 기사(v2 행)는 사람 증거가 있을 때만(14-11 C5) — 꺼짐이면 부르지 않는다
     rep_rows = [r for r in rows if r.get('urgency_lowered_by') == urgency_rules.LOWERED_REPEAT
                 and not r.get('urgency_check_capped')] if lower_on else []
     if rep_rows:
@@ -7785,6 +8118,8 @@ def restore_raised_checks() -> int:
     if not items:
         return 0
     items = attach_tg_summaries(items, reuse_db=True)    # 요약 줄(#298) — 지난 실행 기사라 저장된 ai_summary만(없으면 제목만)
+    if tail:
+        _mirror_raise_notes(items)                       # 발행 12시간이 넘은 새 기준 내림 기사 → 「⏱ 발행 …」 한 줄(C7)
     common_ok = False
     try:
         from subscriber_notify import queue_news_items
@@ -7812,6 +8147,380 @@ def restore_raised_checks() -> int:
     except Exception:
         pass
     return len(items) + unit_n
+
+
+def _mirror_restore_filter(rows: list) -> list:
+    """복원 후보 가운데 새 기준(mirror v2)이 내린 행(_mirror_row)을 사람 증거로 거른다(14-11 C5 — 행의 urgency_grader로 가르고 현재 모드로
+    가르지 않는다). 남기는 조건 = 공통 importance_feedback 사람 값 긴급(기록 칸 urgency_v1_grade는 보지 않는다 — 기록 저장이 실패한 행도
+    사람이 올렸으면 나간다). 증거 조회가 실패하면 v2 행은 이번 실행에서 모두 빼고(다음 실행에서 다시 — 잘못 보내는 것보다 10분 늦는 쪽),
+    증거가 없는 행은 운영자 봇 경고(기사당 한 번, ⬆ 버튼). v1·v1-fallback 행(#268 capped)·전파·재보도 행은 손대지 않는다."""
+    v2rows = [r for r in rows if _mirror_row(r)]
+    if not v2rows:
+        return rows
+    raised = _repeat_human_ids([r.get('id') for r in v2rows], level='긴급')
+    drop = {r.get('id') for r in v2rows}
+    if raised is not None:
+        drop -= {r.get('id') for r in v2rows if r.get('id') in raised}
+        nofb = [r for r in v2rows if r.get('id') not in raised]
+        if nofb:
+            try:
+                _mirror_nofb_warn(nofb)
+            except Exception as e:
+                print(f'[거울] 학습 기록 없는 올림 경고 실패(무시): {str(e)[:80]}')
+    return [r for r in rows if r.get('id') not in drop]
+
+
+def _mirror_nofb_warn(rows: list) -> int:
+    """「표지 ∧ 지금 긴급 ∧ 사람 증거 없음 ∧ 복원 도장 없음」 기사 → 운영자 봇 「⚠️ 올렸는데 학습 기록이 없어 안 나갔습니다」 + ⬆ 버튼
+    (누르면 operator_set_urgency가 학습 행만 채우고 다음 수집이 보낸다). 기사당 한 번 — 알린 id는 app_config _MIRROR_NOFB_MARK에
+    {id: 시각}(72시간 뒤 지운다). 반환 = 알린 기사 수."""
+    now = datetime.now(timezone.utc)
+    seen = {}
+    try:
+        mk = sb.table('app_config').select('value').eq('key', _MIRROR_NOFB_MARK).limit(1).execute().data or []
+        raw = mk[0].get('value') if mk else None
+        seen = json.loads(raw) if isinstance(raw, str) and raw else (raw if isinstance(raw, dict) else {})
+    except Exception as e:
+        print(f'[거울] 경고 기록 읽기 실패 — 이번 실행은 경고 안 함: {str(e)[:80]}')
+        return 0
+    keep = {k: v for k, v in (seen or {}).items()
+            if (_v2_ts(v) or now) > now - timedelta(hours=URGENCY_RESTORE_LOOKBACK_H)}
+    new = [r for r in rows if r.get('id') and r.get('id') not in keep]
+    if not new or not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
+        return 0
+    lines = [f'{k}. ⚠️ 올렸는데 학습 기록이 없어 구독자에게 안 나갔습니다: {r.get("title", "")}' for k, r in enumerate(new, 1)]
+    tail = '(긴급이 맞으면 번호를 누르세요 — 학습 기록을 채우고 다음 수집 때 나갑니다)'
+    sent = []
+    for idxs in _button_chunks([len(x) + 1 for x in lines], len(tail) + 1):
+        text = '\n'.join(lines[j] for j in idxs) + '\n' + tail
+        markup = _up_markup([(j + 1, _news_id_for_button(new[j])) for j in idxs])
+        kw = {'reply_markup': markup} if markup else {}
+        if notify.send_telegram(text, chat_id=TELEGRAM_CHAT_ID, disable_web_page_preview=True, **kw):
+            sent += [new[j].get('id') for j in idxs]
+    if sent:
+        keep.update({i: now.isoformat() for i in sent})
+        try:
+            sb.table('app_config').upsert({'key': _MIRROR_NOFB_MARK, 'value': json.dumps(keep, ensure_ascii=False)},
+                                          on_conflict='key').execute()
+        except Exception as e:
+            print(f'[거울] 경고 기록 저장 실패(다음 실행이 다시 알릴 수 있음): {str(e)[:80]}')
+        print(f'[거울] 학습 기록 없는 올림 {len(sent)}건 운영자 경고')
+    return len(sent)
+
+
+def _mirror_raise_notes(items: list) -> None:
+    """새 기준이 내린 기사(_mirror_row)를 올렸는데 발행이 MIRROR_RAISE_NOTE_H시간 넘게 지났으면 구독자 알림에 「⏱ 발행 MM-DD HH:MM」 한 줄
+    (14-11 C7 — 복원 큐 행에만, subscriber_notify.format_news_item의 선택 키 `_note`). 발행 시각을 못 읽으면 안 붙인다."""
+    cut = datetime.now(timezone.utc) - timedelta(hours=MIRROR_RAISE_NOTE_H)
+    for it in items or []:
+        if not _mirror_row(it) or not it.get('published_at'):
+            continue
+        try:
+            from dateutil import parser as _dtp3
+            pub = _dtp3.parse(str(it['published_at']))
+            if pub.tzinfo is None:
+                pub = pub.replace(tzinfo=KST)
+        except Exception:
+            continue
+        if pub < cut:
+            it['_note'] = '⏱ 발행 ' + pub.astimezone(KST).strftime('%m-%d %H:%M')
+
+
+def _recent_restore_exists() -> bool:
+    """최근 MIRROR_RECENT_RESTORE_MIN분 안에 복원 도장(urgency_check_restored_at)이 찍힌 기사가 있나(14-11 C4) — 있으면 main이 그 실행에서도
+    즉시 배달을 한 번 부른다(앞 실행이 넣은 복원 행이 발송 보류 분을 지나 다음 정시까지 밀리지 않게). 조회 실패 = 없음."""
+    try:
+        since = (datetime.now(timezone.utc) - timedelta(minutes=MIRROR_RECENT_RESTORE_MIN)).isoformat()
+        return bool(sb.table('news_feed').select('id').gte('urgency_check_restored_at', since).is_('origin', 'null')
+                    .limit(1).execute().data)
+    except Exception as e:
+        print(f'[거울] 최근 복원 조회 실패(무시): {str(e)[:80]}')
+        return False
+
+
+# ═══════════════════════════════════════════════════════
+#  mirror 내림 목록(14-11 B1~B4) — 운영자 봇 「🔽 새 기준이 내린 기사 N건」 + 줄마다 「⬆ N」
+#  후보는 이번 실행의 새 기사가 아니라 **DB 상태**(B1): 표지 impact·check ∧ urgency_grader 'v2' ∧ urgency_listed_at 없음 ∧ 지금 긴급 아님
+#  ∧ 공통 feedback 행 없음 ∧ origin 없음 ∧ 수집 24시간 안(∧ 수집 때 발행 24시간 안 — 옛 흐름의 알림 후보만, 14-3 7). 도장은 **발송 성공 뒤**.
+#  접기(B2)는 측정 스크립트 measure/m50_rev.py ㉡(chain 0)의 규칙을 옮긴 mirror_fold — 운영 억제(_suppress_core·cluster_star)를 쓰지 않는다.
+#  억제 기록 표(alert_suppress_log)에는 쓰지 않는다(사내 다리가 읽는다) — 상태는 urgency_listed_at·urgency_list_of에만.
+# ═══════════════════════════════════════════════════════
+MIRROR_LIST_LOOKBACK_H = 24        # 후보 — 수집 뒤 이 시간 안(넘으면 하루 줄의 「24시간 넘긴 미발송」)
+MIRROR_LIST_MAX = 200              # 한 실행의 후보 조회 상한(밀린 날 방어)
+MIRROR_FOLD_POOL_D = 3             # 비교군 — 3일 안의 공통 큐 'urgent' 행 기사 + 3일 안 목록 줄
+MIRROR_FOLD_FRESH_H = 18           # 걸린 기사의 나이가 이 시간 안이면 접는다(넘으면 새 줄 — late)
+MIRROR_FOLD_ALERT_SLACK_S = 120    # 후보 수집 뒤 이 초를 넘겨 나간 알림은 비교군에서 뺀다(측정과 같은 뜻 — 그 기사의 실행 때는 없던 알림)
+MIRROR_LIST_REASON_MAX = 60        # 줄마다 새 기준의 이유(urgency_reason) 앞 60자
+MIRROR_LIST_SILENT = True          # 운영자 결정 D1 ㉮ 「바로, 소리 없이」 — 수집마다 한 통, 알림음 없음
+_MIRROR_LIST_COLS = 'id,title,url,urgency_reason,urgency_lowered_by,created_at,published_at'
+
+
+def mirror_fold(cands: list, alerts: list, prior_lines: list = ()) -> tuple:
+    """measure/m50_rev.py ㉡(chain 0)의 접기를 그대로 옮긴 순수 함수(AI 0 · DB 0) — 시험이 측정 스냅숏에서 같은 줄을 내는지 대조한다.
+    cands = 후보(수집 순서) [{'id', 'title', 't'(수집 시각, 초), 'now'(이 후보를 보는 실행 시각, 초), …}],
+    alerts = 이미 나간 알림 기사 [{'id', 'title', 't'}], prior_lines = 앞 실행들의 목록 줄 [{'id', 'title', 't'}].
+    후보마다: 비교군(알림 + 앞 줄 + 이번에 만든 줄) 가운데 now − 3일 ≤ t ≤ now(알림은 후보 수집 + 120초 뒤 것 제외)를 최신부터 보고 처음
+    is_followup(공유 낱말 ≥ 3 ∧ 국면 신호 없음)인 것이 걸리면, 그 걸린 기사의 나이가 18시간 안일 때 — 알림이면 to_alert(싣지 않음),
+    이번 줄이면 그 줄의 kids(「외」), 앞 줄이면 to_prior. 그 밖이면 새 줄(late = 걸렸지만 18시간을 넘음).
+    반환 (lines = [{'item', 'kids', 'late'}], to_alert = [(후보, 알림)], to_prior = [(후보, 앞 줄)])."""
+    import news_dedup
+    ek = news_dedup.extract_keywords
+    pool = [(a['t'], a['title'], ek(a['title']), ('A', a), a['t']) for a in alerts]
+    pool += [(p['t'], p['title'], ek(p['title']), ('P', p), p['t']) for p in prior_lines]
+    lines, to_alert, to_prior = [], [], []
+    day3, fresh = MIRROR_FOLD_POOL_D * 86400, MIRROR_FOLD_FRESH_H * 3600
+    for c in cands:
+        now, kw, hit = c['now'], ek(c['title']), None
+        for p in sorted((p for p in pool if now - day3 <= p[0] <= now
+                         and not (p[3][0] == 'A' and p[0] > c['t'] + MIRROR_FOLD_ALERT_SLACK_S)), key=lambda p: -p[0]):
+            if news_dedup.is_followup(kw, p[2], c['title'], p[1]):
+                hit = p
+                break
+        if hit and now - hit[4] < fresh:
+            kind, obj = hit[3]
+            if kind == 'A':
+                to_alert.append((c, obj))
+            elif kind == 'L':
+                obj['kids'].append(c)
+            else:
+                to_prior.append((c, obj))
+        else:
+            line = {'item': c, 'kids': [], 'late': bool(hit)}
+            lines.append(line)
+            pool.append((c['t'], c['title'], kw, ('L', line), c['t']))
+    return lines, to_alert, to_prior
+
+
+def _mirror_list_candidates(now: datetime):
+    """B1 후보(DB 상태) → 행 목록(수집 순서). 공통 feedback 조회가 실패하면 None(이번 실행은 보내지 않는다 — 다음 실행에서 다시)."""
+    since = (now - timedelta(hours=MIRROR_LIST_LOOKBACK_H)).isoformat()
+    rows = sb.table('news_feed').select(_MIRROR_LIST_COLS) \
+        .in_('urgency_lowered_by', [URGENCY_LOWERED_IMPACT, 'check']).eq('urgency_grader', 'v2') \
+        .is_('urgency_listed_at', 'null').neq('urgency', '긴급').is_('origin', 'null').gte('created_at', since) \
+        .order('created_at').limit(MIRROR_LIST_MAX).execute().data or []
+    out = []
+    for r in rows:
+        ct = _v2_ts(r.get('created_at'))
+        if r.get('id') and ct is not None and is_within_24h(r, ct - timedelta(hours=24)):
+            out.append(r)
+    if not out:
+        return []
+    fb = _repeat_human_ids([r['id'] for r in out])
+    if fb is None:
+        return None
+    return [r for r in out if r['id'] not in fb]
+
+
+def _mirror_fold_pool(now: datetime) -> tuple:
+    """B2 비교군 → (알림 [{'id','title','t'}], 앞 줄 [{'id','title','t'}]). 알림 = 3일 안 공통 큐 'urgent' 행의 기사(운영자가 나중에 내린
+    알림도 포함 — 큐 행은 남는다), t = 그 기사의 수집 시각(측정과 같다). 실패는 던진다(부르는 쪽이 이번 실행을 건너뛴다)."""
+    since = (now - timedelta(days=MIRROR_FOLD_POOL_D)).isoformat()
+    q = sb.table('subscriber_queue').select('news_url').eq('topic', 'urgent').gte('created_at', since) \
+        .limit(3000).execute().data or []
+    urls = sorted({r.get('news_url') for r in q if r.get('news_url')})
+    alerts = []
+    for i in range(0, len(urls), 100):
+        for r in sb.table('news_feed').select('id,title,url,created_at').in_('url', urls[i:i + 100]).execute().data or []:
+            t = _v2_ts(r.get('created_at'))
+            if t is not None and r.get('title'):
+                alerts.append({'id': r.get('id'), 'title': r['title'], 't': t.timestamp()})
+    alerts.sort(key=lambda a: a['t'])
+    prior = []
+    for r in sb.table('news_feed').select('id,title,created_at').not_.is_('urgency_listed_at', 'null') \
+            .is_('urgency_list_of', 'null').is_('origin', 'null').gte('created_at', since).order('created_at') \
+            .limit(1000).execute().data or []:
+        t = _v2_ts(r.get('created_at'))
+        if t is not None and r.get('title'):
+            prior.append({'id': r.get('id'), 'title': r['title'], 't': t.timestamp()})
+    return alerts, prior
+
+
+def _mirror_stamp(ids: list, list_of, when: str) -> int:
+    """목록 도장 — 아직 도장 없는 행만(조건부 UPDATE). list_of = 접힌 대상 id(제 줄이면 None). 반환 = 찍은 행 수, 실패는 로그만."""
+    ids = [i for i in ids if i]
+    if not ids:
+        return 0
+    try:
+        got = sb.table('news_feed').update({'urgency_listed_at': when, 'urgency_list_of': list_of}) \
+            .in_('id', ids).is_('urgency_listed_at', 'null').execute().data or []
+        return len(got)
+    except Exception as e:
+        print(f'[거울 목록] 도장 실패({len(ids)}건 — 다음 실행이 다시 보낼 수 있음): {str(e)[:80]}')
+        return 0
+
+
+def _mirror_list_blocks(lines: list) -> tuple:
+    """목록 줄 → (HTML 블록들, 평문 블록들, 기사 id들). 줄 = 번호 · 제목(링크) · 「외 N건」(같은 통 안에서 접힌 것) + 새 기준의 이유 한 줄(B3)."""
+    import html as _html
+    bh, bp, ids = [], [], []
+    for k, line in enumerate(lines, 1):
+        r = line['item']['row']
+        title, url = str(r.get('title') or ''), str(r.get('url') or '')
+        more = f' (외 {len(line["kids"])}건)' if line['kids'] else ''
+        reason = re.sub(r'\s+', ' ', str(r.get('urgency_reason') or '')).strip()[:MIRROR_LIST_REASON_MAX]
+        if r.get('urgency_lowered_by') == 'check':          # v2 영역 상한(14-3 9 — 옛 「🔽 v2 영역 상한에서 내림」 줄을 합쳤다)
+            reason = '영역 상한' + (f' · {reason}' if reason else '')
+        te = _html.escape(title, quote=False)
+        head = f'<a href="{_html.escape(url, quote=True)}">{te}</a>' if url else te
+        bh.append([f'<b>{k}.</b> {head}{_html.escape(more, quote=False)}']
+                  + ([f'   <i>{_html.escape(reason, quote=False)}</i>'] if reason else []))
+        bp.append([f'{k}. {title}{more}'] + ([f'   {reason}'] if reason else []) + ([f'   {url}'] if url else []))
+        ids.append(_news_id_for_button(r))
+    return bh, bp, ids
+
+
+def send_mirror_list() -> dict:
+    """mirror 꼬리일 때 매 실행(알림·큐·즉시 배달 뒤): 후보 → 접기 → 운영자 봇(소리 없이, 8줄·3,500자마다 한 통, 통마다 제 ⬆ 버튼) → 도장.
+    알림·앞 줄에 접힌 후보는 메시지 없이 바로 도장(urgency_list_of = 접힌 대상). 통 발송이 실패하면 그 통의 줄·외는 도장을 안 찍는다
+    (다음 실행이 다시). 반환 = 집계 dict. 어떤 예외도 밖으로 던지지 않는다."""
+    stat = {'cands': 0, 'lines': 0, 'kids': 0, 'to_alert': 0, 'to_prior': 0, 'sent_lines': 0, 'failed_chunks': 0}
+    if not mirror_tail_on():
+        return stat
+    now = datetime.now(timezone.utc)
+    try:
+        rows = _mirror_list_candidates(now)
+        if rows is None:
+            print('[거울 목록] 학습 기록 조회 실패 — 이번 실행은 보내지 않음(다음 실행에서 다시)')
+            return stat
+        if not rows:
+            return stat
+        alerts, prior = _mirror_fold_pool(now)
+    except Exception as e:
+        print(f'[거울 목록] 후보·비교군 조회 실패 — 이번 실행은 보내지 않음: {str(e)[:100]}')
+        return stat
+    cands = [{'id': r['id'], 'title': str(r.get('title') or ''), 't': _v2_ts(r.get('created_at')).timestamp(),
+              'now': now.timestamp(), 'row': r} for r in rows]
+    lines, to_alert, to_prior = mirror_fold(cands, alerts, prior)
+    when = now.isoformat()
+    stat.update(cands=len(cands), lines=len(lines), kids=sum(len(x['kids']) for x in lines),
+                to_alert=len(to_alert), to_prior=len(to_prior))
+    for c, a in to_alert:                                   # 이미 알린 사건의 재보도 — 싣지 않는다
+        _mirror_stamp([c['id']], a.get('id'), when)
+    for c, p in to_prior:                                   # 앞 실행의 줄과 같은 사건 — 봇에 다시 안 보인다(화면에는 있다)
+        _mirror_stamp([c['id']], p.get('id'), when)
+    if lines and TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID:
+        bh, bp, ids = _mirror_list_blocks(lines)
+        total = len(lines)
+
+        def head(part):
+            return f'🔽 새 기준이 내린 기사 {total}건{part} — 긴급이 맞으면 번호를 누르세요'
+        sizes = [max(sum(len(x) + 1 for x in bh[j]), sum(len(x) + 1 for x in bp[j])) for j in range(total)]
+        chunks = _button_chunks(sizes, len(head(f' ({total}/{total})')) + 1)
+        m = len(chunks)
+        for c_no, idxs in enumerate(chunks, 1):
+            part = f' ({c_no}/{m})' if m > 1 else ''
+            markup = _up_markup([(j + 1, ids[j]) for j in idxs])
+            kw = {'reply_markup': markup} if markup else {}
+            text = '\n'.join([head(part)] + [x for j in idxs for x in bh[j]])
+            ok = notify.send_telegram(text, chat_id=TELEGRAM_CHAT_ID, parse_mode='HTML', disable_web_page_preview=True,
+                                      disable_notification=MIRROR_LIST_SILENT, **kw)
+            if not ok:                                      # 평문 재발송에도 같은 버튼(B3)
+                plain = '\n'.join([head(part)] + [x for j in idxs for x in bp[j]])
+                ok = notify.send_telegram(plain, chat_id=TELEGRAM_CHAT_ID, disable_web_page_preview=True,
+                                          disable_notification=MIRROR_LIST_SILENT, **kw)
+            if not ok:
+                stat['failed_chunks'] += 1
+                continue
+            for j in idxs:
+                _mirror_stamp([lines[j]['item']['id']], None, when)
+                _mirror_stamp([k['id'] for k in lines[j]['kids']], lines[j]['item']['id'], when)
+                stat['sent_lines'] += 1
+    print(f"[거울 목록] 후보 {stat['cands']} → 줄 {stat['lines']}(외 {stat['kids']}) · 알림에 접힘 {stat['to_alert']} · 앞 줄에 접힘 "
+          f"{stat['to_prior']} · 보낸 줄 {stat['sent_lines']}" + (f" · 실패 통 {stat['failed_chunks']}" if stat['failed_chunks'] else ''))
+    return stat
+
+
+def rejudge_mirror_pending() -> int:
+    """'미판정' 기록(기록용 v1 실패) 다시 판정(14-11 A2) — 실효 모드 mirror일 때만, 수집 24시간 안 · 실행당 20건 · 합계 90초. 저장된 제목·
+    검색 요약(screen_text)·본문으로 같은 요청(mirror_v1_record) + 같은 낱말 하한. 긴급이 나오면 표지 'impact'를 붙인다 — 조건부 UPDATE
+    (아직 긴급 아님 ∧ 표지 없음 ∧ 공통 feedback 행 없음; 증거 조회가 실패하면 그 기사는 미판정으로 두고 다음 실행에서 다시).
+    반환 = 기록을 채운 행 수. 어떤 예외도 밖으로 던지지 않는다."""
+    if _URGENCY_GRADER_RUN[0] != 'mirror':
+        return 0
+    try:
+        since = (datetime.now(timezone.utc) - timedelta(hours=URGENCY_MIRROR_REJUDGE_H)).isoformat()
+        rows = sb.table('news_feed').select('id,title,content,screen_text,urgency,urgency_lowered_by') \
+            .eq('urgency_v1_grade', URGENCY_MIRROR_PENDING).eq('urgency_grader', 'v2').is_('origin', 'null') \
+            .gte('created_at', since).order('created_at').limit(URGENCY_MIRROR_REJUDGE_MAX).execute().data or []
+    except Exception as e:
+        print(f'[거울 v1] 미판정 조회 실패(무시): {str(e)[:80]}')
+        return 0
+    if not rows:
+        return 0
+    rules = load_urgency_rules()
+    t0, finals = time.monotonic(), {}
+    for r in rows:
+        if time.monotonic() - t0 > URGENCY_MIRROR_V1_BUDGET_S:
+            break
+        title, summ = r.get('title') or '', r.get('screen_text') or ''
+        hit = urgency_rules.match_urgency_rules(rules, title, summ)
+        if hit and hit['mode'] == 'set':                    # v2 행이라 없어야 하지만 — 두 기준이 같다
+            finals[r['id']] = hit['level']
+            continue
+        raw = '긴급' if (hit and hit['level'] == '긴급') else mirror_v1_record(title, r.get('content') or '', summ)
+        finals[r['id']] = _mirror_v1_final(raw, hit)
+    imp = [r for r in rows if finals.get(r['id']) == '긴급' and r.get('urgency') != '긴급' and not r.get('urgency_lowered_by')]
+    fb = _repeat_human_ids([r['id'] for r in imp]) if imp else set()
+    imp_ids = {r['id'] for r in imp}
+    written, labelled = 0, 0
+    for r in rows:
+        v = finals.get(r['id'])
+        if v is None or v == URGENCY_MIRROR_PENDING or (r['id'] in imp_ids and fb is None):
+            continue
+        try:
+            got = sb.table('news_feed').update({'urgency_v1_grade': v}).eq('id', r['id']) \
+                .eq('urgency_v1_grade', URGENCY_MIRROR_PENDING).execute().data or []
+            written += len(got)
+            if got and r['id'] in imp_ids and r['id'] not in fb:
+                lab = sb.table('news_feed').update({'urgency_lowered_by': URGENCY_LOWERED_IMPACT}).eq('id', r['id']) \
+                    .neq('urgency', '긴급').is_('urgency_lowered_by', 'null').execute().data or []
+                labelled += len(lab)
+        except Exception as e:
+            print(f'[거울 v1] 다시 판정 저장 실패(무시): {str(e)[:80]}')
+    print(f'[거울 v1] 미판정 {len(rows)}건 다시 판정 — 기록 {written} · 새 기준 내림 표지 {labelled}')
+    return written
+
+
+def _mirror_daily_text(now_kst: datetime) -> str:
+    """하루 줄(B4)의 거울 부분 — 어제(KST) 판정기 분포(v2 · v1-fallback · 규칙 · 옛 기준 미판정) · 목록 줄 · 접힘, 지금 기준
+    24시간을 넘긴 미발송(목록 후보 조건 그대로) · 7일 올림 · 「올렸는데 안 나간 것」(표지 ∧ v2 ∧ 지금 긴급 ∧ 복원 도장 없음 ∧ 1시간 경과).
+    실패하면 ''(하루 줄의 v2 부분만 나간다)."""
+    try:
+        start = (now_kst - timedelta(days=1)).replace(hour=0, minute=0, second=0, microsecond=0)
+        s, e = start.astimezone(timezone.utc).isoformat(), (start + timedelta(days=1)).astimezone(timezone.utc).isoformat()
+        now = datetime.now(timezone.utc)
+        lab = [URGENCY_LOWERED_IMPACT, 'check']
+        rows = sb.table('news_feed').select('urgency_grader,urgency_v1_grade').gte('created_at', s).lt('created_at', e) \
+            .is_('origin', 'null').limit(5000).execute().data or []
+        dist = {}
+        for r in rows:
+            dist[r.get('urgency_grader') or '-'] = dist.get(r.get('urgency_grader') or '-', 0) + 1
+        pending = sum(1 for r in rows if r.get('urgency_v1_grade') == URGENCY_MIRROR_PENDING)
+        listed = sb.table('news_feed').select('urgency_list_of').gte('urgency_listed_at', s).lt('urgency_listed_at', e) \
+            .is_('origin', 'null').limit(5000).execute().data or []
+        n_lines = sum(1 for r in listed if not r.get('urgency_list_of'))
+        unsent = sb.table('news_feed').select('id,created_at,published_at').in_('urgency_lowered_by', lab) \
+            .eq('urgency_grader', 'v2').is_('urgency_listed_at', 'null').neq('urgency', '긴급').is_('origin', 'null') \
+            .lt('created_at', (now - timedelta(hours=MIRROR_LIST_LOOKBACK_H)).isoformat()) \
+            .gte('created_at', (now - timedelta(hours=URGENCY_RESTORE_LOOKBACK_H)).isoformat()).limit(500).execute().data or []
+        unsent = [r for r in unsent if _v2_ts(r.get('created_at')) is not None
+                  and is_within_24h(r, _v2_ts(r.get('created_at')) - timedelta(hours=24))]
+        if unsent:
+            fb = _repeat_human_ids([r['id'] for r in unsent]) or set()
+            unsent = [r for r in unsent if r['id'] not in fb]
+        week_up = sb.table('news_feed').select('id').in_('urgency_lowered_by', lab).eq('urgency_grader', 'v2') \
+            .is_('origin', 'null').gte('urgency_check_restored_at', (now - timedelta(days=7)).isoformat()) \
+            .limit(500).execute().data or []
+        stuck = sb.table('news_feed').select('id').in_('urgency_lowered_by', lab).eq('urgency_grader', 'v2') \
+            .eq('urgency', '긴급').is_('urgency_check_restored_at', 'null').is_('origin', 'null') \
+            .gte('created_at', (now - timedelta(hours=URGENCY_RESTORE_LOOKBACK_H)).isoformat()) \
+            .lt('created_at', (now - timedelta(hours=1)).isoformat()).limit(500).execute().data or []
+        return (f"🪞 거울 — {start.strftime('%Y-%m-%d')} 판정 v2 {dist.get('v2', 0)} · v1-fallback {dist.get('v1-fallback', 0)}"
+                f" · 규칙 {dist.get('rule', 0)} · 옛 기준 미판정 {pending} | 목록 줄 {n_lines} · 접힘 {len(listed) - n_lines}"
+                f" | 24시간 넘긴 미발송 {len(unsent)} · 올림(7일) {len(week_up)} · 올렸는데 안 나간 것 {len(stuck)}")
+    except Exception as e:
+        print(f'[거울] 하루 줄 집계 실패(무시): {str(e)[:100]}')
+        return ''
 
 
 def run_audience_alerts(stage: str, new_items=None, cutoff_24h=None, channels=ALERT_CHANNELS) -> int:
@@ -8374,6 +9083,11 @@ def main():
     except Exception as e:
         _OPERATOR_BUTTONS[0] = None
         print(f'[운영자 버튼] 스위치 읽기 실패 → off: {str(e)[:80]}')
+    try:                             # 판정기 모드(#346-보론, 14-11 D1) — 실행 첫머리 한 번. 행 없음·실패·모르는 값 = v1(꼬리 끔)
+        load_urgency_grader_for_run()
+    except Exception as e:
+        _URGENCY_GRADER_RUN[0], _MIRROR_TAIL[0] = 'v1', False
+        print(f'[거울] 판정기 모드 읽기 실패 → v1: {str(e)[:80]}')
 
     # ── 크롤링 (GitHub Actions 10분마다 실행) ────────────
     all_items: list = []
@@ -8463,11 +9177,26 @@ def main():
     except Exception as e:
         print(f'[팀 알림] 실패(무시): {e}')
     finally:
-        first_delivery = _deliver_now(bool(common_queued) or team_urgent > 0 or restored > 0)
+        # mirror 꼬리면 앞 실행이 넣은 복원 행(올림)이 발송 보류 분을 지났을 수 있다 — 최근 20분 안 복원 도장이 있으면 한 번 더(14-11 C4).
+        # 꼬리가 아니면 그 조회를 하지 않는다(종전 조건 그대로).
+        first_delivery = _deliver_now(bool(common_queued) or team_urgent > 0 or restored > 0
+                                      or (mirror_tail_on() and _recent_restore_exists()))
     try:
         run_audience_alerts('collect', new_items=new_items, cutoff_24h=cutoff_24h, channels=('보통',))
     except Exception as e:
         print(f'[팀 알림] 보통 채널 실패(무시): {e}')
+
+    # ── mirror(거꾸로 방식, #346-보론 — 14-11 A2·B) — 알림·큐·즉시 배달 **뒤**. 꼬리가 아니면 아무것도 안 한다(조회 0).
+    #    ① 옛 기준 '미판정' 다시 판정(실효 모드 mirror일 때만) ② 「🔽 새 기준이 내린 기사」 목록(⬆ 버튼, 소리 없이). 둘 다 fail-open.
+    if mirror_tail_on():
+        try:
+            rejudge_mirror_pending()
+        except Exception as e:
+            print(f'[거울 v1] 다시 판정 실패(무시): {e}')
+        try:
+            send_mirror_list()
+        except Exception as e:
+            print(f'[거울 목록] 실패(무시): {e}')
 
     # ── 사건 연결 칸(A2, v2 재설계 §3-2) — 알림·큐·즉시 배달 **뒤**. 공통 억제 결과의 대표 id를 news_feed.urgency_event_of에(fail-open) ──
     save_event_links()
@@ -8503,8 +9232,8 @@ def main():
     #    비율 경보는 이번 실행에 2차 확인이 있었을 때만 조회, 지킴 규칙은 이번 실행에 규칙 표를 읽었을 때만(app_config 한 번).
     urgency_check_drift_alert()
     check_guarded_team_rules()
-    # v2 판정기 하루 줄(그림자·켬일 때만 — v1이면 조회 0)·전파 on 복원 비율 경보(on일 때만) — 둘 다 fail-open
-    urgency_v2_daily_notice(_URGENCY_GRADER_LAST[0] or URGENCY_GRADER_DEFAULT)
+    # v2 판정기 하루 줄(그림자·켬·거울일 때만 — v1이면 조회 0, 거울 꼬리면 거울 부분도)·전파 on 복원 비율 경보(on일 때만) — 둘 다 fail-open
+    urgency_v2_daily_notice(_URGENCY_GRADER_RUN[0] or _URGENCY_GRADER_LAST[0] or URGENCY_GRADER_DEFAULT)
     propagate_restore_alert()
 
     # ── 팀 전용 수집 (#342) ── 'late' **뒤**·heartbeat 앞 — 기존 단계는 하나도 뒤로 밀리지 않는다. 설정에 검색어가 있는 팀만

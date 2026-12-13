@@ -160,6 +160,32 @@ Deno.test('성공 문구 — 발송 전 / 받았을 수 있음 / 큐에 없음 /
   const u = (h: number) => describeResult({ ok: true, did: 'up', title: '제목', hold_min: h }, '1').line;
   strictEqual(u(8), '✅ 올림: 제목 — 다음 수집과 발송 보류를 거쳐 10~20분 안에 구독자에게 나갑니다');
   strictEqual(u(0), '✅ 올림: 제목 — 다음 수집(10분 안) 때 구독자에게 나갑니다');
+  strictEqual(describeResult({ ok: true, did: 'up', title: '제목', hold_min: 0, fb_only: true }, '1').line,
+    '✅ 올림(이미 긴급 — 학습 기록만 채움): 제목 — 다음 수집(10분 안) 때 구독자에게 나갑니다');
+});
+
+Deno.test('올림 거절(단계 2) — 네 이유 문구, 모두 그 기사 버튼을 걷는다', () => {
+  const t = (r: Record<string, unknown>) => describeResult(r, '3');
+  deepStrictEqual(t({ ok: false, reason: 'not_lowered', title: 'X', now: '보통' }),
+    { line: '⚠️ 처리 안 함: X — 새 기준이 내린 기사가 아닙니다(지금 보통, 대시보드에서)', drop: true });
+  deepStrictEqual(t({ ok: false, reason: 'already_restored', title: 'X', now: '긴급' }),
+    { line: '⚠️ 처리 안 함: X — 이미 한 번 올려 구독자에게 보낸 기사입니다(지금 긴급)', drop: true });
+  deepStrictEqual(t({ ok: false, reason: 'up_too_old', title: 'X' }),
+    { line: '⚠️ 처리 안 함: X — 수집 70시간이 지나 올려도 구독자에게 나가지 않습니다(대시보드에서)', drop: true });
+  deepStrictEqual(t({ ok: false, reason: 'already_urgent', title: 'X' }),
+    { line: 'ℹ️ 이미 올린 기사입니다: X — 다음 수집 때 구독자에게 나갑니다', drop: true });
+});
+
+Deno.test('확정(올림, 단계 2 함수) — DB 함수에 긴급 한 번, 그 기사 ⬆과 확정 줄을 걷고 한 줄 메시지', async () => {
+  const f = fake({ data: { ok: true, did: 'up', title: '제목', hold_min: 8, fb_only: false } });
+  const kb: Keyboard = [[{ text: '⬆ 1', callback_data: `urg|up|${A}` }, { text: '⬆ 2', callback_data: `urg|up|${B}` }],
+    [{ text: '1번 올림 확정', callback_data: `urg|up!|${A}` }, { text: '취소', callback_data: `urg|x|${A}` }]];
+  strictEqual(await handleUrgencyCallback(cbOf(`urg|up!|${A}`, kb), f.deps), 'done');
+  deepStrictEqual(f.rpc, [['operator_set_urgency', { p_news_id: A, p_to: '긴급' }]]);
+  const edit = f.tg.find(([m]) => m === 'editMessageReplyMarkup');
+  deepStrictEqual((edit![1].reply_markup as { inline_keyboard: Keyboard }).inline_keyboard,
+    [[{ text: '⬆ 2', callback_data: `urg|up|${B}` }]]);
+  strictEqual(f.tg.filter(([m]) => m === 'sendMessage').length, 1);
 });
 
 Deno.test('중복 update(표 insert 실패)로 온 확정 — 거절이면 새 메시지 없이 답만', async () => {

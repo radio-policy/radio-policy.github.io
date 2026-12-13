@@ -337,6 +337,8 @@ def format_news_item(item) -> str:
     한 줄 안에서 태그가 열리고 닫혀 발송 측 줄 단위 분할(splitByLines)이 태그를 자르지 않는다. 키가 없거나 비면 종전과 바이트 단위로 같다.
     `_summary` 안의 줄바꿈(#324 — news_summary.tg_text가 두 문장 뒤에 「SKT 언급: …」을 줄바꿈으로 잇는다)은 인용구 줄을 가른다:
     둘째 줄부터는 앞에 작대기 「— 」를 달아 따로 인용구 한 줄씩(운영자 제안 10-20 「기존 요약 밑에 작대기 치고 SKT 언급: …」).
+    선택 키 `_note`(#346-보론, 2026-12-13 — 운영자가 올린 새 기준 내림 기사가 발행 12시간을 넘겼을 때 크롤러가 붙이는 「⏱ 발행 MM-DD HH:MM」)가
+    있으면 출처 줄 바로 아래 한 줄. 키가 없거나 비면 종전과 바이트 단위로 같다.
     """
     rel = item.get('_related', 0)
     rel_txt = f' <i>(관련 보도 {rel}건)</i>' if rel else ''
@@ -350,7 +352,9 @@ def format_news_item(item) -> str:
     lines = [re.sub(r'[ \t\r\f\v]+', ' ', ln).strip() for ln in str(item.get('_summary') or '').split('\n')]
     lines = [ln for ln in lines if ln]
     tail = ''.join(f'\n<blockquote>{"— " if i else ""}{esc(ln)}</blockquote>' for i, ln in enumerate(lines))
-    return f'{head}{rel_txt}\n   <i>{src}</i>{tail}'
+    note = str(item.get('_note') or '').strip()
+    note_txt = f'\n   {esc(note)}' if note else ''
+    return f'{head}{rel_txt}\n   <i>{src}</i>{note_txt}{tail}'
 
 
 def queue_news_items(sb, items: list, trigger: bool = True) -> bool:

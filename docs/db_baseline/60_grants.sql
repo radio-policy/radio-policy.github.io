@@ -693,6 +693,9 @@ grant EXECUTE on function public.notify_lawmap_request() to service_role;
 revoke all on function public.notify_new_telegram_subscriber() from public, anon, authenticated, service_role;
 grant EXECUTE on function public.notify_new_telegram_subscriber() to service_role;
 
+revoke all on function public.operator_set_urgency(p_news_id uuid, p_to text) from public, anon, authenticated, service_role;
+grant EXECUTE on function public.operator_set_urgency(p_news_id uuid, p_to text) to service_role;
+
 revoke all on function public.ops_ai_usage_today() from public, anon, authenticated, service_role;
 grant EXECUTE on function public.ops_ai_usage_today() to authenticated;
 grant EXECUTE on function public.ops_ai_usage_today() to service_role;
