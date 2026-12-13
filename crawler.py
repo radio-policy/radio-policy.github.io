@@ -6180,6 +6180,160 @@ def _generate_summaries(todo: list) -> None:
           + (' · SKT 줄 ' + ' · '.join(f'{k} {v}' for k, v in sorted(skt.items())) if skt else ''))
 
 
+# ── 운영자 긴급 알림의 내림 버튼 「⬇ N」(2026-12-12 #346 — 설계 local_docs/긴급도_임팩트기준_261210/초안 14-10·14-11·14-12) ──
+# 스위치 app_config.operator_buttons = {"down": "on"|"off"} — main이 실행당 한 번 읽는다. 행 없음·읽기 실패·안 읽음 = off =
+# 운영자 알림의 글자·호출이 종전과 바이트 같다(tests/test_operator_buttons.py가 잠근다). 버튼을 누르면 Edge operator-webhook이
+# 두 번 누르기 → DB 함수 operator_set_urgency로 내린다. 크롤러는 버튼을 붙일 뿐 등급·학습 기록을 고치지 않는다.
+# 버튼은 운영자 봇의 긴급 알림(🔁 리마인드 포함)과 「🔼 다시 긴급」 복원 줄에만 — 팀 전용 알림·2차 확인 내림 줄·구독자 봇에는 없다.
+OPERATOR_BUTTONS_KEY = 'operator_buttons'
+OPERATOR_BUTTONS_OFF = {'down': 'off'}
+OPERATOR_BUTTONS_BATCH = 8           # 한 통(메시지)의 기사 수 상한
+OPERATOR_BUTTONS_MAX_CHARS = 3500    # 한 통의 글자 상한 — notify.SPLIT_LIMIT(3800) 아래라 통이 쪼개지지 않는다(쪼개지면 버튼은 마지막 조각에만)
+OPERATOR_BUTTONS_PER_ROW = 4
+_OPERATOR_BUTTONS = [None]           # 이번 프로세스의 스위치 — None = 안 읽음 = off
+_NEWS_UUID_RE = re.compile(r'^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$')
+
+
+def parse_operator_buttons(value) -> dict:
+    """app_config 값(JSON 글 또는 dict) → {'down': 'on'|'off'}. 모르는 값·꼴 = off."""
+    try:
+        v = json.loads(value) if isinstance(value, str) else value
+    except Exception:
+        return dict(OPERATOR_BUTTONS_OFF)
+    if not isinstance(v, dict):
+        return dict(OPERATOR_BUTTONS_OFF)
+    return {'down': 'on' if v.get('down') == 'on' else 'off'}
+
+
+def load_operator_buttons() -> dict:
+    """app_config.operator_buttons를 이번 실행의 스위치로 읽는다(main에서 한 번). 행 없음·실패 = off(지난 값을 기억하지 않는다)."""
+    _OPERATOR_BUTTONS[0] = dict(OPERATOR_BUTTONS_OFF)
+    try:
+        rows = sb.table('app_config').select('value').eq('key', OPERATOR_BUTTONS_KEY).limit(1).execute().data or []
+    except Exception as e:
+        print(f'[운영자 버튼] 스위치 읽기 실패 — 끔: {str(e)[:80]}')
+        return dict(_OPERATOR_BUTTONS[0])
+    if rows:
+        _OPERATOR_BUTTONS[0] = parse_operator_buttons(rows[0].get('value'))
+    if _OPERATOR_BUTTONS[0]['down'] == 'on':
+        print('[운영자 버튼] 긴급 알림 내림 버튼 켬')
+    return dict(_OPERATOR_BUTTONS[0])
+
+
+def down_buttons_on() -> bool:
+    return (_OPERATOR_BUTTONS[0] or OPERATOR_BUTTONS_OFF).get('down') == 'on'
+
+
+def _news_id_for_button(item: dict):
+    """버튼에 실을 기사 id(uuid) — 행의 id(복원 줄), 없으면 이번 실행에 새로 저장된 기사의 id(_INSERTED_IDS). 없으면 None(버튼 없음)."""
+    for nid in (item.get('id'), _INSERTED_IDS.get(item.get('url') or '')):
+        s = str(nid or '').strip().lower()
+        if _NEWS_UUID_RE.match(s):
+            return s
+    return None
+
+
+def _down_markup(pairs) -> dict:
+    """[(번호, news_id)] → 인라인 키보드(한 줄 4개, 「⬇ N」 · urg|down|<id> — 46바이트). 버튼이 없으면 None."""
+    btns = [{'text': f'⬇ {n}', 'callback_data': f'urg|down|{nid}'} for n, nid in pairs if nid]
+    if not btns:
+        return None
+    return {'inline_keyboard': [btns[i:i + OPERATOR_BUTTONS_PER_ROW] for i in range(0, len(btns), OPERATOR_BUTTONS_PER_ROW)]}
+
+
+def _button_chunks(sizes: list, fixed: int) -> list:
+    """항목별 글자 수 → 통 목록(항목 번호 목록). 한 통 = 8건과 3,500자(fixed = 머리·꼬리) 중 먼저 닿는 쪽 — 넘치는 항목 하나는 혼자 한 통."""
+    chunks, cur, cur_len = [], [], fixed
+    for idx, n in enumerate(sizes):
+        if cur and (len(cur) >= OPERATOR_BUTTONS_BATCH or cur_len + n > OPERATOR_BUTTONS_MAX_CHARS):
+            chunks.append(cur)
+            cur, cur_len = [], fixed
+        cur.append(idx)
+        cur_len += n
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
+def _send_urgent_with_down(urgent_items: list):
+    """send_telegram의 버튼 켬 갈래 — 끔 갈래와 같은 줄 꼴에 기사마다 「⬇ N」(N = 메시지 전체 번호). 8건·3,500자마다 한 통,
+    통마다 따로 보낸다. 실패 시 HTML → 평문(같은 버튼) → 평문(버튼 없이 — 버튼 때문에 긴급 알림을 잃지 않게)."""
+    import html as _html
+
+    def _esc(s: str) -> str:
+        return _html.escape(str(s), quote=False)
+
+    now_str = datetime.now(KST).strftime('%Y.%m.%d %H:%M KST')
+    total = len(urgent_items)
+    html_items, plain_items, ids = [], [], []
+    for i, item in enumerate(urgent_items, 1):
+        title = item.get('title', '')
+        url = item.get('url', '')
+        rel = item.get('_related', 0)
+        rel_txt = f' (관련 보도 {rel}건)' if rel else ''
+        rem = item.get('_remind') or ''
+        rem_txt = f'🔁[{rem}] ' if rem else ''
+        html_items.append([
+            f'<b>{i}. {_esc(rem_txt)}{_esc(title)}</b>{_esc(rel_txt)}',
+            f'   출처: {_esc(item.get("source", ""))}',
+            f'   🏷 {_esc(tag_labels(item.get("tags")))}',
+            f'   🔗 <a href="{_html.escape(str(url), quote=True)}">기사 보기</a>\n' if url else '',
+        ])
+        plain_items.append([
+            f"{i}. {('🔁[' + rem + '] ') if rem else ''}{title}{rel_txt}",
+            f"   출처: {item.get('source', '')}",
+            f"   🏷 {tag_labels(item.get('tags'))}",
+            f"   🔗 {url}\n",
+        ])
+        ids.append(_news_id_for_button(item))
+    tail_html = '📊 <a href="https://radio-policy.github.io/?p=news">대시보드</a>'
+    tail_plain = '📊 대시보드: https://radio-policy.github.io/?p=news'
+    head_max = len(f'🚨 <b>[전파정책 AI] 긴급 기사 {total}건 ({total}/{total})</b> — {now_str}\n')
+    chunks = _button_chunks([sum(len(x) + 1 for x in b) for b in html_items], head_max + 1 + len(tail_html))
+    m = len(chunks)
+    all_ok = True
+    for k, idxs in enumerate(chunks, 1):
+        part = f' ({k}/{m})' if m > 1 else ''
+        text = '\n'.join([f'🚨 <b>[전파정책 AI] 긴급 기사 {total}건{part}</b> — {now_str}\n']
+                         + [x for j in idxs for x in html_items[j]] + [tail_html])
+        markup = _down_markup([(j + 1, ids[j]) for j in idxs])
+        kw = {'reply_markup': markup} if markup else {}
+        ok = notify.send_telegram(text, chat_id=TELEGRAM_CHAT_ID, parse_mode='HTML',
+                                  disable_web_page_preview=True, **kw)
+        if not ok:
+            print('[텔레그램] 긴급 HTML 발송 실패 → 평문 재시도' + part)
+            plain = '\n'.join([f'🚨 [전파정책 AI] 긴급 기사 {total}건{part} — {now_str}\n']
+                              + [x for j in idxs for x in plain_items[j]] + [tail_plain])
+            ok = notify.send_telegram(plain, chat_id=TELEGRAM_CHAT_ID, disable_web_page_preview=True, **kw)
+            if not ok and markup:
+                print('[텔레그램] 긴급 평문(버튼) 발송도 실패 → 버튼 없이 다시' + part)
+                ok = notify.send_telegram(plain, chat_id=TELEGRAM_CHAT_ID, disable_web_page_preview=True)
+        all_ok = all_ok and ok
+    if all_ok:
+        print(f'[텔레그램] 긴급 {total}건 발송 완료' + (f' ({m}통, 내림 버튼)' if m > 1 else ' (내림 버튼)'))
+    else:
+        print(f'[텔레그램] 긴급 {total}건 발송 실패 (HTML·평문 모두' + (', 일부 통)' if m > 1 else ')'))
+
+
+def _send_restore_notice(items: list, unit_err: str = '') -> None:
+    """「🔼 다시 긴급」 운영자 줄 — 버튼 끔이면 종전 호출 그대로. 켬이면 줄 앞에 번호와 「⬇ N」(14-11 C9 — 잘못 올린 것을
+    텔레그램에서 거두는 길), 8건·3,500자마다 한 통, 단위 오류 줄은 마지막 통에. 버튼과 함께 실패하면 버튼 없이 다시."""
+    tail = f'\n(팀·실 단위 일부 실패: {unit_err})' if unit_err else ''
+    if not down_buttons_on():
+        notify.send_telegram('\n'.join(_restore_line(i) for i in items) + tail,
+                             chat_id=TELEGRAM_CHAT_ID, disable_web_page_preview=True)
+        return
+    lines = [f'{k}. {_restore_line(it)}' for k, it in enumerate(items, 1)]
+    chunks = _button_chunks([len(x) + 1 for x in lines], len(tail))
+    for c, idxs in enumerate(chunks):
+        text = '\n'.join(lines[j] for j in idxs) + (tail if c == len(chunks) - 1 else '')
+        markup = _down_markup([(j + 1, _news_id_for_button(items[j])) for j in idxs])
+        kw = {'reply_markup': markup} if markup else {}
+        ok = notify.send_telegram(text, chat_id=TELEGRAM_CHAT_ID, disable_web_page_preview=True, **kw)
+        if not ok and markup:
+            notify.send_telegram(text, chat_id=TELEGRAM_CHAT_ID, disable_web_page_preview=True)
+
+
 def send_telegram(urgent_items: list):
     """긴급 기사를 Telegram Bot으로 즉시 알림 (운영자 전용 — 분야 태그를 함께 표시)"""
     if not TELEGRAM_BOT_TOKEN or not TELEGRAM_CHAT_ID:
@@ -6187,6 +6341,8 @@ def send_telegram(urgent_items: list):
         return
     if not urgent_items:
         return
+    if down_buttons_on():                   # 내림 버튼(#346) — 끔이면 아래 종전 경로 그대로(바이트 같음)
+        return _send_urgent_with_down(urgent_items)
 
     now_str = datetime.now(KST).strftime('%Y.%m.%d %H:%M KST')
     # HTML 조립 — 기사 원제목의 * _ [ ] ( 등이 Markdown 파싱을 깨서 400으로
@@ -7652,9 +7808,7 @@ def restore_raised_checks() -> int:
     print(f'[2차 확인 복원] 관리자가 다시 긴급으로 올린 기사 {len(items)}건 — 공통 큐 {len(items)} · 팀·실 행 {unit_n}'
           + (f' · 단위 오류: {unit_err}' if unit_err else ''))
     try:
-        notify.send_telegram('\n'.join(_restore_line(i) for i in items)
-                             + (f'\n(팀·실 단위 일부 실패: {unit_err})' if unit_err else ''),
-                             chat_id=TELEGRAM_CHAT_ID, disable_web_page_preview=True)
+        _send_restore_notice(items, unit_err)   # 「🔼 다시 긴급」 운영자 줄 — 버튼 끔이면 종전 호출 그대로(#346)
     except Exception:
         pass
     return len(items) + unit_n
@@ -8215,6 +8369,11 @@ def main():
     except Exception as e:
         _REPEAT_MODE[0] = None
         print(f'[재보도] 스위치 읽기 실패 → off: {str(e)[:80]}')
+    try:                             # 운영자 긴급 알림 내림 버튼 스위치(#346) — 행 없음·실패 = off(알림 글자·호출 종전 그대로)
+        load_operator_buttons()
+    except Exception as e:
+        _OPERATOR_BUTTONS[0] = None
+        print(f'[운영자 버튼] 스위치 읽기 실패 → off: {str(e)[:80]}')
 
     # ── 크롤링 (GitHub Actions 10분마다 실행) ────────────
     all_items: list = []

@@ -6,6 +6,8 @@
 //      운영자봇은 지금까지 push 전용이었고 이 함수가 첫 웹훅이다(setWebhook 필요).
 //   ② 대시보드 POST {action, issue_id} — admin 로그인 사용자. 같은 파이프를 호출해
 //      텔레그램과 대시보드의 동작이 어긋나지 않게 한다(로직 한 벌 원칙).
+//   + 긴급 알림 등급 버튼(urg|…, 2026-12-12 #346) — 입구 ①에서만. crawler.py 운영자 긴급 알림의 「⬇ N」 →
+//     두 번 누르기 → DB 함수 operator_set_urgency(urgency_buttons.ts). 입구 ②에는 이 동작이 없다.
 //
 //  검증:
 //   - 텔레그램: X-Telegram-Bot-Api-Secret-Token == OPERATOR_WEBHOOK_SECRET
@@ -26,6 +28,7 @@
 import 'jsr:@supabase/functions-js/edge-runtime.d.ts';
 import { createClient } from 'jsr:@supabase/supabase-js@2';
 import { corsHeaders } from '../_shared/http.ts';
+import { handleUrgencyCallback, isUrgencyData } from './urgency_buttons.ts';
 
 const env = (k: string) => (Deno.env.get(k) || '').trim();
 const BOT = env('TELEGRAM_BOT_TOKEN');
@@ -228,9 +231,13 @@ Deno.serve(async (req) => {
 
     // update_id 중복 차단 — 재전송된 같은 update는 무시 (#83 패턴)
     const uid = Number(update.update_id || 0);
+    let dupUrg = false;
     if (uid) {
       const { error: dupErr } = await sb.from('telegram_updates').insert({ update_id: uid });
-      if (dupErr) return json(200, { ok: true, dup: true }, cors);
+      // 등급 버튼(urg|…)만 통과 — 이 표는 구독자 봇(telegram-webhook)과 함께 써 update_id가 부딪힐 수 있고,
+      // 확정은 DB 함수가 행 잠금으로 두 번 쓰지 않는다(설계 14-11 C2)
+      if (dupErr && !isUrgencyData(update.callback_query?.data)) return json(200, { ok: true, dup: true }, cors);
+      dupUrg = !!dupErr;
     }
 
     const cb = update.callback_query;
@@ -244,6 +251,21 @@ Deno.serve(async (req) => {
 
     if (chatId !== env('OPERATOR_CHAT_ID')) {
       await answer('권한이 없습니다.');
+      return json(200, { ok: true }, cors);
+    }
+    // ── 긴급 알림 등급 버튼(⬇ N) — 텔레그램 입구에서만. 누른 사람도 운영자여야 한다(설계 14-11 C2) ──
+    if (isUrgencyData(cb.data)) {
+      if (String(cb.from?.id ?? '') !== env('OPERATOR_CHAT_ID')) {
+        await answer('권한이 없습니다.');
+        return json(200, { ok: true }, cors);
+      }
+      await handleUrgencyCallback(cb, {
+        rpc: async (fn, args) => await sb.rpc(fn, args),
+        tg: (method, body) => fetch(`${TG}/${method}`, {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+        }).catch(() => {}),
+        answer,
+      }, dupUrg).catch((e) => console.error('[등급 버튼 실패]', e));
       return json(200, { ok: true }, cors);
     }
     const m = String(cb.data || '').match(/^iss\|(approve|reject|resolve|keep)\|(\d+)$/);
