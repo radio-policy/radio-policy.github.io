@@ -9,6 +9,14 @@ Server disconnected`로 죽는 알려진 버그(supabase-py #1064, HTTP/2 keepal
 모든 스크립트는 `create_client(...)` 대신 이 `make_client(...)`를 사용한다.
 ※ ClientOptions(httpx_client=...) 전달은 supabase-py 2.16.0+ 에서 지원.
 """
+# 회사 PC의 TLS 검사 장비 대응(#348) — 스위치가 켜진 PC에서만 CA 묶음 경로를 환경 변수에 넣는다(그 밖엔 아무 일 없음).
+# 예약 작업은 run_hidden.py가 자식 환경에 이미 넣어 주고, 이 줄은 세션에서 손으로 돌리는 스크립트 몫이다. 실패는 삼킨다.
+try:
+    import ca_bundle as _ca_bundle
+    _ca_bundle.apply_env()
+except Exception:
+    pass
+
 import datetime
 import httpx
 from supabase import create_client, Client, ClientOptions

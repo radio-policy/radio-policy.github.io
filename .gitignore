@@ -40,3 +40,6 @@ local_docs/
 
 # refetch_content 실패 기사 미루기 기록(#251, lampmanH-pc 로컬 — 임시 파일 temp_refetch_failures_*.tmp는 위 temp_*)
 refetch_failures.json
+
+# 회사 PC의 TLS 검사 장비용 CA 묶음과 스위치 파일(#348) — 그 PC의 Windows 저장소에서 만든 것이라 공개하지 않는다
+.ca_bundle/

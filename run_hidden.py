@@ -52,6 +52,16 @@ def main():
         # Actions(리눅스)에서만 돌던 스크립트는 sys.stdout.reconfigure가 없어, 스케줄러(cp949)에서 이모지 print가
         # UnicodeEncodeError로 죽는다(#19) — GitHub 정지로 그런 스크립트를 PC로 옮기며 래퍼 한 곳에서 막는다.
         env = dict(os.environ, PYTHONIOENCODING="utf-8")
+        # 회사 PC의 TLS 검사 장비 대응(#348, 2026-12-15): 스위치(.ca_bundle/use_windows_store)가 켜진 PC에서만
+        # certifi + Windows 저장소 묶음 경로를 자식에게 넘긴다(SSL_CERT_FILE·REQUESTS_CA_BUNDLE). 꺼져 있으면
+        # 아무 일도 없고, 무엇이 실패해도 종전 환경 그대로 자식을 띄운다 — 이 줄이 실행을 막으면 안 된다.
+        try:
+            import ca_bundle
+            note = ca_bundle.apply_env(env)
+            if note.startswith(("built", "fail")):
+                lf.write("=== ca-bundle %s\n" % note)
+        except Exception as e:
+            lf.write("=== ca-bundle skipped: %s\n" % str(e)[:120])
         r = subprocess.run([PY, "-u", script] + sys.argv[3:],
                            stdout=lf, stderr=subprocess.STDOUT,
                            creationflags=CREATE_NO_WINDOW, env=env)

@@ -20,6 +20,13 @@ import threading
 import contextlib
 from datetime import datetime, timezone
 
+# 회사 PC의 TLS 검사 장비 대응(#348) — sb_client.py와 같은 줄. Supabase를 안 쓰고 Anthropic만 부르는 스크립트 몫이다.
+try:
+    import ca_bundle as _ca_bundle
+    _ca_bundle.apply_env()
+except Exception:
+    pass
+
 HOST = 'actions' if os.environ.get('GITHUB_ACTIONS', '').lower() == 'true' else 'pc'
 _sb = None
 _installed = False
