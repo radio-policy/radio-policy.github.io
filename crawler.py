@@ -612,6 +612,7 @@ URGENCY_GRADER_DEFAULT = 'v1'                  # 켤 때(on) 배포 창이 'v2'�
 URGENCY_GRADER_MODES = ('v1', 'shadow', 'v2', 'mirror')
 _URGENCY_GRADER_LAST = [None]                  # 이 프로세스에서 마지막으로 읽은 값(읽기 실패 때 쓴다)
 _URGENCY_GRADER_SINCE = [None]                 # 마지막으로 읽은 값의 since(datetime) — mirror 꼬리(되돌린 뒤 72시간) 판정
+_URGENCY_GRADER_NOSINCE = [False]              # 마지막으로 읽은 값이 「행 있음 ∧ mode v1 ∧ since 없음·못 읽음」인가 — 꼬리 켬 + 하루 한 줄(14-17 H2)
 # mirror(거꾸로 방식, 2026-12-13 #346-보론 — 설계 local_docs/긴급도_임팩트기준_261210/초안_임팩트기준_261210.md 14절, 14-11이 정본):
 # 새 기준(v2)이 운영 값을 정하고, 옛 기준(v1)은 기록 칸(urgency_v1_grade)에만 — 「옛 기준 긴급 ∧ 새 기준 긴급 아님」 = 표지 'impact'.
 # 새 기준이 내린 기사(impact · v2 영역 상한 'check')는 운영자 봇 목록(⬆ 버튼)으로 가고, 운영자가 올리면 다음 수집이 구독자에게 보낸다.
@@ -630,6 +631,7 @@ URGENCY_MIRROR_REJUDGE_MAX = 20                # '미판정' 다시 판정 — �
 URGENCY_MIRROR_REJUDGE_H = 24                  # '미판정' 다시 판정 — 수집 뒤 이 시간 안의 행만
 _MIRROR_COLS = 'urgency_v1_grade,urgency_listed_at,urgency_list_of'   # 새 칸 셋(A3 — 실행 첫머리 존재 확인)
 _MIRROR_COLS_MARK = 'urgency_mirror_cols_alerted'                     # app_config — 칸 없음 알린 날(KST)
+_GRADER_NOSINCE_MARK = 'urgency_grader_nosince_alerted'               # app_config — v1 설정에 since 없음 알린 날(KST, 14-17 H2)
 _URGENCY_GRADER_RUN = [None]                   # 이번 실행의 실효 모드(main이 채운다 — 칸이 없으면 mirror도 'v1')
 _MIRROR_TAIL = [False]                         # 이번 실행에 목록·올림 복원이 도나(mirror 또는 since 72시간 안, 칸 있음)
 _MIRROR_V1 = {}                                # url → 기록용 v1 최종값(grade_urgency가 채우고 save_mirror_v1_grades가 저장 — item 키 금지)
@@ -729,22 +731,26 @@ URGENCY_V2_NOTICE_MARK = 'urgency_v2_notice_alerted'
 
 
 def urgency_grader_mode() -> str:
-    """app_config urgency_grader의 mode. 읽기 실패·값 이상 → 이 프로세스의 마지막 값, 없으면 URGENCY_GRADER_DEFAULT(설계 §6-1)."""
+    """app_config urgency_grader의 mode. 읽기 실패·값 이상 → 이 프로세스의 마지막 값, 없으면 URGENCY_GRADER_DEFAULT(설계 §6-1).
+    since·「since 없음」(_URGENCY_GRADER_NOSINCE)도 읽기에 성공했을 때만 바꾼다 — 실패면 셋 다 마지막 값 그대로."""
     try:
         rows = sb.table('app_config').select('value').eq('key', URGENCY_GRADER_KEY).limit(1).execute().data
-        since = None
+        since, nosince = None, False
         if not rows:
-            mode = URGENCY_GRADER_DEFAULT
+            mode = URGENCY_GRADER_DEFAULT          # 행 없음 = v1 · 꼬리 끔(「since 없음」이 아니다)
         else:
             raw = rows[0].get('value')
             obj = json.loads(raw) if isinstance(raw, str) else (raw or {})
             mode = obj.get('mode') if isinstance(obj, dict) else None
             if mode not in URGENCY_GRADER_MODES:
                 raise ValueError(f'mode 값 이상: {str(raw)[:60]}')
-            if obj.get('since'):                   # mirror 되돌림 {"mode":"v1","since":…}(D1) — 못 읽으면 꼬리 없음
+            if obj.get('since'):                   # mirror 되돌림 {"mode":"v1","since":…}(D1)
                 since = _v2_ts(obj.get('since'))
+            # 행이 있는 v1인데 since가 없거나 못 읽으면 꼬리를 켠 것으로 다룬다(14-17 H2 — 끄면 ⬆로 올린 'impact' 기사가 경고 없이 안 나간다)
+            nosince = mode == 'v1' and since is None
         _URGENCY_GRADER_LAST[0] = mode
         _URGENCY_GRADER_SINCE[0] = since
+        _URGENCY_GRADER_NOSINCE[0] = nosince
         return mode
     except Exception as e:
         mode = _URGENCY_GRADER_LAST[0] or URGENCY_GRADER_DEFAULT
@@ -780,15 +786,37 @@ def _mirror_cols_notice() -> None:
         print(f'[거울] 칸 없음 알림 실패(무시): {str(e)[:80]}')
 
 
+def _grader_nosince_notice() -> None:
+    """설정이 v1인데 since가 없거나 못 읽어 꼬리를 켠 채 돌 때 운영자 봇 한 줄 — 하루(KST) 한 번, 보낸 뒤에만 표시(14-17 H2).
+    실패는 삼킨다. 꼬리가 실제로 켜진 실행에서만 부른다(새 칸이 없으면 꼬리가 꺼지므로 「계속 돌립니다」가 거짓이 된다)."""
+    try:
+        today = datetime.now(KST).strftime('%Y-%m-%d')
+        mk = sb.table('app_config').select('value').eq('key', _GRADER_NOSINCE_MARK).limit(1).execute().data or []
+        if mk and str(mk[0].get('value') or '') == today:
+            return
+        ok = notify.send_telegram('⚠️ 긴급도 판정기 설정이 v1인데 되돌린 시각(since)이 없거나 읽을 수 없습니다 — ⬆ 올림 처리와 남은 '
+                                  '목록은 계속 돌립니다. 설정을 {"mode":"v1","since":"<되돌린 시각 ISO>"}로 고쳐 주세요'
+                                  f'(그 시각에서 {URGENCY_MIRROR_TAIL_H}시간 뒤 저절로 멈춥니다).',
+                                  chat_id=TELEGRAM_CHAT_ID)
+        if ok:
+            sb.table('app_config').upsert({'key': _GRADER_NOSINCE_MARK, 'value': today}, on_conflict='key').execute()
+    except Exception as e:
+        print(f'[거울] since 없음 알림 실패(무시): {str(e)[:80]}')
+
+
 def load_urgency_grader_for_run() -> str:
     """main이 실행 첫머리에 한 번(D1 — 새 기사가 없는 실행에서도) 판정기 모드를 읽어 이번 실행의 실효 모드를 정한다.
       · 'mirror' 또는 since 뒤 URGENCY_MIRROR_TAIL_H 안이면 새 칸 셋을 한 번 확인(A3) — 없으면 실효 모드 'v1'·꼬리 끔 + 운영자 봇 한 줄.
-      · 꼬리(_MIRROR_TAIL) = 실효 모드 mirror, 또는 되돌린 뒤 72시간 안 — 목록 발송·'impact' 복원·즉시 배달 한 번(C4)이 돈다.
-    행 없음·읽기 실패(마지막 값 없음)·모르는 값 = v1, 꼬리 끔 — 새 조회는 이 한 번뿐(save_new_items는 이 값을 쓴다)."""
+      · 행이 있는 v1인데 since가 없거나 못 읽으면(_URGENCY_GRADER_NOSINCE) 꼬리를 켠 것으로 다룬다 — 칸 확인은 같고, 꼬리가 켜진 채면
+        운영자 봇 하루 한 줄(14-17 H2 — 꺼 버리면 ⬆로 올린 'impact' 기사가 경고 없이 안 나간다). since를 넣으면 그 뒤 72시간에 멈춘다.
+      · 꼬리(_MIRROR_TAIL) = 실효 모드 mirror, 또는 되돌린 뒤 72시간 안(또는 since 없음) — 목록 발송·'impact' 복원·즉시 배달 한 번(C4)이 돈다.
+    행 없음·읽기 실패(마지막 값 없음)·모르는 값 = v1, 꼬리 끔 — 새 조회는 이 한 번뿐(save_new_items는 이 값을 쓴다).
+    읽기 실패면 since·「since 없음」도 마지막 값이다."""
     mode = urgency_grader_mode()
     since = _URGENCY_GRADER_SINCE[0]
-    tail = mode == 'mirror' or (mode == 'v1' and since is not None
-                                and datetime.now(timezone.utc) - since < timedelta(hours=URGENCY_MIRROR_TAIL_H))
+    nosince = mode == 'v1' and bool(_URGENCY_GRADER_NOSINCE[0])
+    tail = mode == 'mirror' or (mode == 'v1' and (nosince or (
+        since is not None and datetime.now(timezone.utc) - since < timedelta(hours=URGENCY_MIRROR_TAIL_H))))
     if tail and not _mirror_cols_ok():
         if mode == 'mirror':
             _mirror_cols_notice()
@@ -798,6 +826,9 @@ def load_urgency_grader_for_run() -> str:
     _MIRROR_TAIL[0] = bool(tail)
     if mode == 'mirror':
         print('[거울] 판정기 mirror — 새 기준(v2)이 운영 값, 옛 기준(v1)은 기록 칸, 내린 기사는 운영자 봇 목록으로')
+    elif tail and nosince:
+        print('[거울] 되돌림 꼬리(since 없음·못 읽음 — 기한 없이) — 올림 복원·남은 목록만 돈다, 운영자 봇 하루 한 줄')
+        _grader_nosince_notice()
     elif tail:
         print(f'[거울] 되돌림 꼬리(since {since.isoformat()}) — 올림 복원·남은 목록만 돈다')
     return mode
@@ -7871,7 +7902,9 @@ _RESTORE_COLS_ON = _RESTORE_COLS + ',urgency_lowered_by'   # 전파 on일 때만
 _RESTORE_MARK_MIRROR = '[복원] 새 기준 내림 되돌림'   # 운영자가 올린 새 기준 내림 기사(표지 impact·check, urgency_grader 'v2')의 단위 행
 _RESTORE_COLS_MIRROR = ',urgency_grader,urgency_v1_grade'
 MIRROR_RAISE_NOTE_H = 12           # 발행 뒤 이만큼 지난 기사를 올리면 구독자 알림에 「⏱ 발행 MM-DD HH:MM」 한 줄(C7 — 복원 큐 행에만)
-MIRROR_RECENT_RESTORE_MIN = 20     # 최근 이 분 안에 복원 도장이 있으면 그 실행에서도 즉시 배달 한 번(C4 — 발송 보류 뒤 한 시간 밀림 방지)
+MIRROR_RECENT_RESTORE_MIN = 35     # 최근 이 분 안에 복원 도장이 있으면 그 실행에서도 즉시 배달 한 번(C4 — 발송 보류 뒤 한 시간 밀림 방지).
+                                   # 20분이던 것을 35분으로(14-17 H3, 운영자 승인 12-15) — 최근 3일 수집 415회 중 간격 20분 초과 6회라
+                                   # 수집이 한 번 빠지면 올린 기사가 다음 정시 :25까지 밀렸다(발송 보류 8분 + 빠진 한 번까지 잡는 값).
 _MIRROR_NOFB_MARK = 'urgency_mirror_nofb_warned'   # app_config — {news_id: ISO} 「올렸는데 학습 기록이 없어 안 나감」 알린 기사(기사당 한 번)
 
 
@@ -9177,7 +9210,8 @@ def main():
     except Exception as e:
         print(f'[팀 알림] 실패(무시): {e}')
     finally:
-        # mirror 꼬리면 앞 실행이 넣은 복원 행(올림)이 발송 보류 분을 지났을 수 있다 — 최근 20분 안 복원 도장이 있으면 한 번 더(14-11 C4).
+        # mirror 꼬리면 앞 실행이 넣은 복원 행(올림)이 발송 보류 분을 지났을 수 있다 — 최근 35분(MIRROR_RECENT_RESTORE_MIN) 안 복원
+        # 도장이 있으면 한 번 더(14-11 C4, 14-17 H3).
         # 꼬리가 아니면 그 조회를 하지 않는다(종전 조건 그대로).
         first_delivery = _deliver_now(bool(common_queued) or team_urgent > 0 or restored > 0
                                       or (mirror_tail_on() and _recent_restore_exists()))

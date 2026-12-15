@@ -98,15 +98,16 @@ def _op(ops, name):
 class _Reset(unittest.TestCase):
     def setUp(self):
         self._saved = (crawler._URGENCY_GRADER_LAST[0], crawler._URGENCY_GRADER_SINCE[0],
-                       crawler._URGENCY_GRADER_RUN[0], crawler._MIRROR_TAIL[0])
+                       crawler._URGENCY_GRADER_RUN[0], crawler._MIRROR_TAIL[0], crawler._URGENCY_GRADER_NOSINCE[0])
         crawler._URGENCY_GRADER_LAST[0] = crawler._URGENCY_GRADER_SINCE[0] = None
         crawler._URGENCY_GRADER_RUN[0] = None
         crawler._MIRROR_TAIL[0] = False
+        crawler._URGENCY_GRADER_NOSINCE[0] = False
         crawler._MIRROR_V1.clear()
 
     def tearDown(self):
         (crawler._URGENCY_GRADER_LAST[0], crawler._URGENCY_GRADER_SINCE[0],
-         crawler._URGENCY_GRADER_RUN[0], crawler._MIRROR_TAIL[0]) = self._saved
+         crawler._URGENCY_GRADER_RUN[0], crawler._MIRROR_TAIL[0], crawler._URGENCY_GRADER_NOSINCE[0]) = self._saved
         crawler._MIRROR_V1.clear()
 
 
@@ -422,34 +423,105 @@ class TestGradeMirror(_Reset):
 
 # ── 스위치·꼬리(D1·A3) ───────────────────────────────────────────────────────────────────────────
 class TestModeAndTail(_Reset):
-    def _load(self, cfg, cols_ok=True):
-        sent = []
+    def _load(self, cfg, cols_ok=True, marks=None, send_ok=True):
+        """marks = {app_config 표시 키: 값} — 하루 한 번 표시(보낸 날) 흉내. 표시 upsert는 self.upserts에 쌓는다."""
+        sent, marks = [], dict(marks or {})
+        self.upserts = []
 
         def h(table, ops):
             if table == 'app_config':
+                if _op(ops, 'upsert'):
+                    self.upserts.append(_op(ops, 'upsert')[0][1])
+                    return []
                 key = [o for o in ops if o[0] == 'eq'][0][2]
                 if key == crawler.URGENCY_GRADER_KEY:
                     if isinstance(cfg, Exception):
                         return cfg
                     return [] if cfg is None else [{'value': cfg}]
-                return []
+                return [{'value': marks[key]}] if key in marks else []
             if table == 'news_feed':
                 return [] if cols_ok else RuntimeError('column urgency_v1_grade does not exist')
             raise AssertionError(table)
         sb = FakeSB(h)
         with mock.patch.object(crawler, 'sb', sb), mock.patch.object(crawler, 'TELEGRAM_CHAT_ID', '1'), \
-                mock.patch.object(crawler.notify, 'send_telegram', lambda text, **k: sent.append(text) or True):
+                mock.patch.object(crawler.notify, 'send_telegram', lambda text, **k: sent.append(text) or send_ok):
             mode = _quiet(crawler.load_urgency_grader_for_run)[0]
         return mode, crawler.mirror_tail_on(), sb.log, sent
 
     def test_off_paths_make_no_new_query(self):
-        for cfg in (None, RuntimeError('db'), '{"mode": "켜"}', '{"mode": "v1"}', {'mode': 'v2'}):
+        # 행 없음·읽기 실패(마지막 값 없음)·모르는 값·v2/shadow 행 = 꼬리 끔, 설정 조회 한 번뿐. 「행 있는 v1 ∧ since 없음」은 여기가
+        # 아니다(14-17 H2 — 꼬리 켬, 아래 test_v1_without_since_keeps_tail).
+        for cfg in (None, RuntimeError('db'), '{"mode": "켜"}', {'mode': 'v2'}, '{"mode": "shadow"}', {'mode': 'v2', 'since': None}):
             crawler._URGENCY_GRADER_LAST[0] = None
+            crawler._URGENCY_GRADER_NOSINCE[0] = False
             mode, tail, log, sent = self._load(cfg)
             self.assertEqual(tail, False, cfg)
             self.assertEqual([t for t, _ in log], ['app_config'], f'{cfg} — 설정 한 번만, 새 칸 확인 없음')
             self.assertEqual(sent, [])
-            self.assertEqual(mode, 'v2' if isinstance(cfg, dict) else 'v1')
+            self.assertFalse(crawler._URGENCY_GRADER_NOSINCE[0], cfg)
+            self.assertEqual(mode, {"{'mode': 'v2'}": 'v2', '{"mode": "shadow"}': 'shadow',
+                                    "{'mode': 'v2', 'since': None}": 'v2'}.get(str(cfg), 'v1'))
+
+    def test_v1_without_since_keeps_tail(self):
+        """14-17 H2 — 행이 있는 v1인데 since가 없거나(빈 값·null 포함) 못 읽으면 꼬리를 켠 채 돌고, 운영자 봇에 하루 한 줄."""
+        today = datetime.now(crawler.KST).strftime('%Y-%m-%d')
+        for cfg in ('{"mode": "v1"}', {'mode': 'v1'}, '{"mode": "v1", "since": ""}', '{"mode": "v1", "since": null}',
+                    '{"mode": "v1", "since": "어제 오후쯤"}', '{"mode": "v1", "since": "2026-13-45T09:00:00+09:00"}'):
+            mode, tail, log, sent = self._load(cfg)
+            self.assertEqual((mode, tail, crawler.run_grader_mode()), ('v1', True, 'v1'), cfg)
+            self.assertTrue(crawler._URGENCY_GRADER_NOSINCE[0], cfg)
+            self.assertIsNone(crawler._URGENCY_GRADER_SINCE[0], cfg)
+            self.assertEqual([t for t, _ in log], ['app_config', 'news_feed', 'app_config', 'app_config'],
+                             f'{cfg} — 설정 · 새 칸 확인 · 표시 확인 · 표시 저장')
+            self.assertEqual(len(sent), 1, cfg)
+            self.assertEqual(sent[0], '⚠️ 긴급도 판정기 설정이 v1인데 되돌린 시각(since)이 없거나 읽을 수 없습니다 — ⬆ 올림 처리와 '
+                             '남은 목록은 계속 돌립니다. 설정을 {"mode":"v1","since":"<되돌린 시각 ISO>"}로 고쳐 주세요'
+                             '(그 시각에서 72시간 뒤 저절로 멈춥니다).')
+            self.assertEqual(self.upserts, [{'key': crawler._GRADER_NOSINCE_MARK, 'value': today}], '보낸 뒤 오늘로 표시')
+        # 같은 날 두 번째 실행 — 꼬리는 그대로, 보내지도 표시하지도 않는다
+        mode, tail, log, sent = self._load('{"mode": "v1"}', marks={crawler._GRADER_NOSINCE_MARK: today})
+        self.assertEqual((mode, tail, sent, self.upserts), ('v1', True, [], []))
+        self.assertEqual([t for t, _ in log], ['app_config', 'news_feed', 'app_config'])
+        # 어제 표시 = 오늘 다시 한 번
+        yday = (datetime.now(crawler.KST) - timedelta(days=1)).strftime('%Y-%m-%d')
+        _m, _t, _l, sent = self._load('{"mode": "v1"}', marks={crawler._GRADER_NOSINCE_MARK: yday})
+        self.assertEqual(len(sent), 1)
+
+    def test_v1_without_since_send_fail_and_no_columns(self):
+        mode, tail, log, sent = self._load('{"mode": "v1"}', send_ok=False)
+        self.assertEqual((mode, tail, len(sent), self.upserts), ('v1', True, 1, []), '보내기 실패 = 표시 안 함(다음 실행이 다시)')
+        mode, tail, log, sent = self._load('{"mode": "v1"}', cols_ok=False)
+        self.assertEqual((mode, tail, sent), ('v1', False, []),
+                         '새 칸이 없으면 꼬리 끔(칸 확인은 종전 그대로) — 「계속 돌립니다」가 거짓이 되므로 since 알림도 없음')
+        self.assertEqual([t for t, _ in log], ['app_config', 'news_feed'])
+        with mock.patch.object(crawler, 'TELEGRAM_CHAT_ID', '1'), \
+                mock.patch.object(crawler, 'sb', FakeSB(lambda t, o: RuntimeError('app_config down'))), \
+                mock.patch.object(crawler.notify, 'send_telegram', lambda text, **k: self.fail('표시 조회 실패면 보내지 않음')):
+            self.assertIsNone(_quiet(crawler._grader_nosince_notice)[0], '알림 실패는 삼킨다')
+
+    def test_read_failure_keeps_last_since_state(self):
+        """설정 읽기 실패 = 마지막 값 — mode·since·「since 없음」 셋 다(14-17 H2 ⓑ)."""
+        today = datetime.now(crawler.KST).strftime('%Y-%m-%d')
+        marks = {crawler._GRADER_NOSINCE_MARK: today}
+        self._load('{"mode": "v1"}', marks=marks)
+        mode, tail, log, sent = self._load(RuntimeError('db'), marks=marks)
+        self.assertEqual((mode, tail, sent), ('v1', True, []), 'since 없음 상태도 마지막 값으로 유지')
+        self.assertEqual([t for t, _ in log], ['app_config', 'news_feed', 'app_config'])
+        recent = (datetime.now(timezone.utc) - timedelta(hours=10)).isoformat()
+        self._load(json.dumps({'mode': 'v1', 'since': recent}))
+        self.assertFalse(crawler._URGENCY_GRADER_NOSINCE[0])
+        mode, tail, log, sent = self._load(RuntimeError('db'))
+        self.assertEqual((mode, tail, sent), ('v1', True, []), '제대로 된 since도 마지막 값')
+        self.assertEqual([t for t, _ in log], ['app_config', 'news_feed'])
+        self._load(None)
+        mode, tail, log, sent = self._load(RuntimeError('db'))
+        self.assertEqual((mode, tail, sent), ('v1', False, []), '행 없음 뒤 실패 = 꼬리 끔, 새 조회 0')
+        self.assertEqual([t for t, _ in log], ['app_config'])
+        self._load('{"mode": "v1"}', marks=marks)
+        self._load(json.dumps({'mode': 'v1', 'since': recent}))
+        self.assertFalse(crawler._URGENCY_GRADER_NOSINCE[0], 'since를 넣으면 「since 없음」이 풀린다')
+        mode, tail, _l, _s = self._load('{"mode": "mirror"}')
+        self.assertEqual((mode, tail, crawler._URGENCY_GRADER_NOSINCE[0]), ('mirror', True, False), 'mirror는 종전 그대로')
 
     def test_mirror_with_and_without_columns(self):
         mode, tail, log, sent = self._load('{"mode": "mirror"}')
@@ -465,10 +537,11 @@ class TestModeAndTail(_Reset):
     def test_revert_tail(self):
         recent = (datetime.now(timezone.utc) - timedelta(hours=10)).isoformat()
         old = (datetime.now(timezone.utc) - timedelta(hours=80)).isoformat()
-        mode, tail, log, _ = self._load(json.dumps({'mode': 'v1', 'since': recent}))
+        mode, tail, log, sent = self._load(json.dumps({'mode': 'v1', 'since': recent}))
         self.assertEqual((mode, tail), ('v1', True), '되돌린 뒤 72시간 = 꼬리(올림 복원·남은 목록)')
-        mode, tail, log, _ = self._load(json.dumps({'mode': 'v1', 'since': old}))
-        self.assertEqual((mode, tail), ('v1', False))
+        self.assertEqual(([t for t, _ in log], sent), (['app_config', 'news_feed'], []), 'since가 제대로면 since 알림 조회·발송 0')
+        mode, tail, log, sent = self._load(json.dumps({'mode': 'v1', 'since': old}))
+        self.assertEqual((mode, tail, sent), ('v1', False, []))
         self.assertEqual([t for t, _ in log], ['app_config'])
         mode, tail, log, sent = self._load(json.dumps({'mode': 'v1', 'since': recent}), cols_ok=False)
         self.assertEqual((mode, tail, sent), ('v1', False, []), '꼬리인데 칸 없음 = 꼬리 끔(알림 없음)')
@@ -728,6 +801,21 @@ class TestRestore(_Reset):
         self.assertEqual(subscriber_notify.format_news_item(dict(it, _note='')), plain, '빈 _note = 종전 바이트')
         got = subscriber_notify.format_news_item(dict(it, _note='⏱ 발행 12-12 09:00'))
         self.assertEqual(got, plain.replace('</i>', '</i>\n   ⏱ 발행 12-12 09:00', 1))
+
+    def test_recent_restore_window_35(self):
+        """14-17 H3 — 20분이면 수집이 한 번 빠질 때 올린 기사가 다음 정시 :25까지 밀린다(최근 3일 간격 20분 초과 6회) → 35분."""
+        self.assertEqual(crawler.MIRROR_RECENT_RESTORE_MIN, 35)
+        got = []
+
+        def h(table, ops):
+            got.append(_op(ops, 'gte')[0])
+            return [{'id': 'n1'}]
+        t0 = datetime.now(timezone.utc)
+        with mock.patch.object(crawler, 'sb', FakeSB(h)):
+            self.assertTrue(crawler._recent_restore_exists())
+        col, since = got[0][1], datetime.fromisoformat(got[0][2])
+        self.assertEqual(col, 'urgency_check_restored_at')
+        self.assertLess(abs((t0 - since) - timedelta(minutes=35)), timedelta(seconds=5))
 
     def test_c4_in_main(self):
         src = inspect.getsource(crawler.main)
