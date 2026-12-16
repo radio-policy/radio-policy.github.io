@@ -63,3 +63,6 @@
 * [전송자격인증기준 등에 관한 고시](sms_sender_certification_notice.md) - 방송미디어통신위원회고시 제2026-1호
 * [회계위반에 대한 과징금 부과 세부기준](accounting_violation_penalty.md) - 과학기술정보통신부고시 제2026-34호
 * [긴급중지명령에 관한 업무처리 규정](emergency_suspension_order_notice.md) - 방송미디어통신위원회고시 제2026-5호
+* [명의도용방지서비스의 내용 및 절차 등에 관한 고시](identity_theft_prevention_notice.md) - 과학기술정보통신부고시 제2026-72호
+* [최적요금제의 고지 대상, 방법, 내용 등에 관한 고시](optimal_plan_notice.md) - 과학기술정보통신부고시 제2026-75호
+* [앱 마켓사업자의 금지행위 위법성 판단기준](app_market_unfair_practice_criteria.md) - 방송미디어통신위원회고시 제2026-11호

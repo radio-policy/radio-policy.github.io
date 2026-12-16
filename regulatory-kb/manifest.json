@@ -1,7 +1,7 @@
 {
   "schema": "regulatory-kb-manifest/v1",
   "updated": "2026-12-16",
-  "entry_count": 378,
+  "entry_count": 381,
   "dedup_key_rule": "정규화 제목(버전 수식어 '(구버전)' 등 제거) + '|' + law_type. 같은 dedup_key = 같은 법령(버전만 다를 수 있음).",
   "on_readd_rule": {
     "same_law_number": "동일 법령번호 재추가 → 기존 path에 덮어쓰기(idempotent). 신규 파일 생성 금지.",
@@ -3829,6 +3829,36 @@
       "enforcement_date": "2026-09-11",
       "concept_type": "Notice",
       "path": "laws/privacy-act/notices/privacy_penalty_criteria.md",
+      "status": "current"
+    },
+    {
+      "dedup_key": "명의도용방지서비스의 내용 및 절차 등에 관한 고시|과학기술정보통신부고시",
+      "title": "명의도용방지서비스의 내용 및 절차 등에 관한 고시",
+      "law_type": "과학기술정보통신부고시",
+      "law_number": "제2026-72호",
+      "enforcement_date": "2026-11-20",
+      "concept_type": "Notice",
+      "path": "laws/telecom-business-act/notices/identity_theft_prevention_notice.md",
+      "status": "current"
+    },
+    {
+      "dedup_key": "최적요금제의 고지 대상, 방법, 내용 등에 관한 고시|과학기술정보통신부고시",
+      "title": "최적요금제의 고지 대상, 방법, 내용 등에 관한 고시",
+      "law_type": "과학기술정보통신부고시",
+      "law_number": "제2026-75호",
+      "enforcement_date": "2026-12-03",
+      "concept_type": "Notice",
+      "path": "laws/telecom-business-act/notices/optimal_plan_notice.md",
+      "status": "current"
+    },
+    {
+      "dedup_key": "앱 마켓사업자의 금지행위 위법성 판단기준|방송미디어통신위원회고시",
+      "title": "앱 마켓사업자의 금지행위 위법성 판단기준",
+      "law_type": "방송미디어통신위원회고시",
+      "law_number": "제2026-11호",
+      "enforcement_date": "2026-05-18",
+      "concept_type": "Notice",
+      "path": "laws/telecom-business-act/notices/app_market_unfair_practice_criteria.md",
       "status": "current"
     }
   ]
