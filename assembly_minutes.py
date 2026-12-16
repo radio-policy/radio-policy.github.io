@@ -38,6 +38,7 @@ import sys
 import time
 import argparse
 from datetime import datetime, timezone, timedelta
+from urllib.parse import urlparse
 
 # Windows 스케줄러/cp949 콘솔에서 이모지·특수문자 print 크래시 방지 (배경역사 #19)
 try:
@@ -182,6 +183,64 @@ HEADERS = {
 
 
 # ═══════════════════════════════════════════════════════════
+#  국회회의록시스템 접속 — 직접, 막히면 예비 프록시 (#349, 2026-12-16)
+# ═══════════════════════════════════════════════════════════
+# 회사 PC에 원격접속이 연결된 동안은 이 서버 한 곳만 TCP 연결이 시간 초과로 죽는다(같은 때 열린국회·법제처·Supabase는
+# 정상, 회사 프록시로는 받아짐 — 12-15 16:32 체인이 11건을 놓치고도 exit 0). 그래서 **연결 단계에서 실패했을 때만**
+# .env 의 RECORD_FALLBACK_PROXY 로 한 번 더 간다. 값이 없는 PC는 요청이 종전과 똑같다(timeout 까지).
+# - 이 서버(공개 회의록)에만 쓴다. 키가 실리는 요청(열린국회 API·Supabase·AI)은 이 길로 보내지 않는다.
+# - 인증서 오류(SSLError)와 응답 지연(ReadTimeout)은 돌아가지 않고 종전대로 실패시킨다.
+RECORD_HOST = 'record.assembly.go.kr'
+RECORD_PROXY_ENV = 'RECORD_FALLBACK_PROXY'
+RECORD_CONNECT_TIMEOUT = 10          # 예비 길이 있을 때만 — 평소 연결은 0.1초라 10초면 막힌 것이다
+_record_state = {'proxy_first': False, 'ok': 0, 'fail': 0, 'proxy_ok': 0}
+
+
+def _record_request(method: str, url: str, sess=None, timeout=60, **kw):
+    """국회회의록시스템 요청 1회. 다른 호스트의 주소면 requests 를 그대로 부른다.
+
+    한 번 프록시로 성공하면 이 실행에서는 프록시를 먼저 쓴다(막힌 직접 접속을 요청마다 10초씩 기다리지 않게).
+    프록시가 안 되면 다시 직접으로 가 본다. 둘 다 안 되면 **직접 접속의 예외**를 올린다."""
+    call = getattr(sess if sess is not None else requests, method)
+    if (urlparse(url).hostname or '').lower() != RECORD_HOST:
+        return call(url, timeout=timeout, **kw)
+    proxy = (os.environ.get(RECORD_PROXY_ENV) or '').strip()
+    routes = ['direct']
+    if proxy:
+        routes = ['proxy', 'direct'] if _record_state['proxy_first'] else ['direct', 'proxy']
+    errors = {}
+    for route in routes:
+        extra = {'timeout': (RECORD_CONNECT_TIMEOUT, timeout) if proxy else timeout}
+        if route == 'proxy':
+            extra['proxies'] = {'http': proxy, 'https': proxy}
+        try:
+            r = call(url, **extra, **kw)
+        except requests.exceptions.SSLError:
+            _record_state['fail'] += 1
+            raise
+        except requests.exceptions.ConnectionError as e:     # ConnectTimeout·거부·ProxyError
+            errors[route] = e
+            if route == 'proxy':
+                _record_state['proxy_first'] = False
+            continue
+        except Exception:
+            _record_state['fail'] += 1
+            raise
+        if route == 'proxy':
+            if not _record_state['proxy_first']:
+                print('  [회의록 서버 직접 접속 실패 → 예비 프록시로 받음] %s'
+                      % type(errors.get('direct')).__name__)
+            _record_state['proxy_first'] = True
+            _record_state['proxy_ok'] += 1
+        _record_state['ok' if r.status_code < 400 else 'fail'] += 1
+        return r
+    _record_state['fail'] += 1
+    if 'proxy' in errors:
+        print('  [회의록 서버 — 예비 프록시도 실패] %s' % type(errors['proxy']).__name__)
+    raise errors['direct']
+
+
+# ═══════════════════════════════════════════════════════════
 #  API 조회
 # ═══════════════════════════════════════════════════════════
 
@@ -274,7 +333,7 @@ def _audit_session():
     sess = requests.Session()
     cmit, s_sess, e_sess = AUDIT_CMIT_CD, '', ''
     try:
-        html = sess.get(AUDIT_SEARCH_PAGE, headers=HEADERS, timeout=30).text
+        html = _record_request('get', AUDIT_SEARCH_PAGE, sess=sess, headers=HEADERS, timeout=30).text
         soup = BeautifulSoup(html, 'html.parser')
         ul = soup.find(id='com5List')          # com5 = 국정감사 그룹
         for lab in (ul.find_all('label') if ul else []):
@@ -301,7 +360,7 @@ def _audit_search(sess, payload: dict, page: int) -> dict:
     hdr = dict(HEADERS)
     hdr['X-Requested-With'] = 'XMLHttpRequest'
     hdr['Referer'] = AUDIT_SEARCH_PAGE
-    r = sess.post(AUDIT_SEARCH_API, data=body, headers=hdr, timeout=60)
+    r = _record_request('post', AUDIT_SEARCH_API, sess=sess, data=body, headers=hdr, timeout=60)
     r.raise_for_status()
     return r.json()
 
@@ -406,7 +465,7 @@ def fetch_speech_blocks(confer_num) -> list:
 
 def _fetch_speech_blocks_once(confer_num) -> list:
     url = VIEWER_URL % confer_num
-    r = requests.get(url, headers=HEADERS, timeout=60)
+    r = _record_request('get', url, headers=HEADERS, timeout=60)
     r.raise_for_status()
     soup = BeautifulSoup(r.text, 'html.parser')
     blocks = []
@@ -429,7 +488,7 @@ def fetch_pdf_text(pdf_url: str):
     if not pdf_url:
         return '', 'pdf_url 없음'
     try:
-        data = requests.get(pdf_url, headers=HEADERS, timeout=120).content
+        data = _record_request('get', pdf_url, headers=HEADERS, timeout=120).content
     except Exception as e:
         return '', 'PDF 다운로드 실패: %s' % str(e)[:60]
     if data[:4] != b'%PDF':
@@ -447,7 +506,7 @@ def pdf_fallback_blocks(pdf_url: str, pdf_text: str = None) -> list:
     if pdf_text is None:
         if not pdf_url:
             return []
-        data = requests.get(pdf_url, headers=HEADERS, timeout=120).content
+        data = _record_request('get', pdf_url, headers=HEADERS, timeout=120).content
         if data[:4] != b'%PDF':
             return []
         pdf_text = _pdf_to_text(data)
@@ -2001,6 +2060,34 @@ def _alert_operator_new_minutes(items: list, year: int) -> bool:
     return _send_tg('\n'.join(lines), parse_mode='HTML', disable_web_page_preview=True)
 
 
+BLOCKED_MIN_TRIED = 3                # 원문을 받으려 한 회의가 이만큼은 돼야 '전부 실패'를 이상으로 본다
+
+
+def minutes_blocked_reason(runs: list, state: dict = None) -> str:
+    """이번 실행에서 회의록 원문을 **하나도** 못 받았으면 그 까닭을, 아니면 ''를 돌려준다(#349).
+
+    ① 서버에 한 번도 못 닿음 — 국감 검색은 받을 회의가 없는 날에도 부르므로 매일 드러난다.
+    ② 닿긴 했는데 받으려 한 회의(3건 이상)가 전부 실패 — 안내 화면이 200으로 오는 차단이 여기서 걸린다.
+    일부만 실패한 날은 ''(하트비트 note 의 fail 로만 남는다 — 회의 한 건의 문제는 이 알림의 몫이 아니다)."""
+    state = _record_state if state is None else state
+    if state['fail'] and not state['ok']:
+        return '국회회의록시스템에 접속하지 못했습니다(시도 %d회 모두 실패)' % state['fail']
+    tried = sum(s.get('tried', 0) for s in runs)
+    failed = sum(s.get('fail', 0) for s in runs)
+    if tried >= BLOCKED_MIN_TRIED and failed >= tried:
+        return '회의록 %d건의 원문을 하나도 받지 못했습니다' % tried
+    return ''
+
+
+def _alert_minutes_blocked(reason: str) -> bool:
+    """운영자 봇 한 줄 — exit 0·하트비트 갱신으로 끝나는 조용한 누락을 알린다(#349). 실패해도 수집은 그대로."""
+    from notify import send_telegram as _send_tg
+    has_proxy = bool((os.environ.get(RECORD_PROXY_ENV) or '').strip())
+    return _send_tg('⚠️ 과방위 회의록 수집: %s.\n새 회의록이 들어오지 않습니다. 다음 실행에서 다시 시도합니다.\n'
+                    '확인: 회사 PC의 원격접속 연결 여부 · 예비 프록시 설정(%s) · assembly_minutes_sched.log'
+                    % (reason, '있음' if has_proxy else '없음'))
+
+
 def fetch_verified_blocks(m: dict):
     """회의 1건의 발언 블록 확보 + 뷰어 오응답 검증. 반환 (blocks, src) — 실패면 ([], 이유).
     run() 과 발언 분야 백필(speech_fields_backfill.py, #248)이 같이 쓴다(2026-09-27 run() 에서 떼어 냄, 동작 무변경)."""
@@ -2088,7 +2175,7 @@ def run(sb, api_key: str, year: int, limit: int = 0, dry: bool = False,
                   '> 출처: 국회 과학기술정보방송통신위원회 회의록 자동 수집 '
                   '(열린국회정보 Open API + 국회회의록시스템)\n\n---\n\n' % year)
 
-    stats = {'new': 0, 'dup': 0, 'fail': 0, 'sp': 0, 'proc': 0}
+    stats = {'new': 0, 'dup': 0, 'fail': 0, 'sp': 0, 'proc': 0, 'tried': 0}   # tried = 원문을 받으려 한 회의(#349)
     new_items = []                   # 이번 실행에서 새로 등재한 섹션 — 끝나고 운영자 봇 알림(#136)
     renum_docs = set()               # 껍데기 섹션을 갈아끼운 문서 — 끝나고 결번 정리
     for m in meetings:
@@ -2120,6 +2207,7 @@ def run(sb, api_key: str, year: int, limit: int = 0, dry: bool = False,
         if sec_exists and (dry or sp_exists):
             stats['dup'] += 1
             continue
+        stats['tried'] += 1
         blocks, src = fetch_verified_blocks(m)
         if not blocks:
             stats['fail'] += 1
@@ -2219,6 +2307,8 @@ def run(sb, api_key: str, year: int, limit: int = 0, dry: bool = False,
 
     note = 'year=%d new=%d dup=%d fail=%d sp=%d' % (
         year, stats['new'], stats['dup'], stats['fail'], stats['sp'])
+    if _record_state['proxy_ok']:
+        note += ' via=proxy'         # 예비 프록시로 받은 날(#349) — 하트비트·로그에서 바로 보이게
     print('[과방위 회의록 완료] ' + note)
     if not dry:
         sb_heartbeat(sb, 'last_minutes_run', note)
@@ -2266,10 +2356,17 @@ def main():
               '--allow-api 를 명시하세요.' % year)
         return
     sb = make_client(os.environ['SUPABASE_URL'], os.environ['SUPABASE_SERVICE_KEY'])
+    runs = []
     for y in years_to_run(args.year, datetime.now(KST)):
-        run(sb, api_key, y, limit=args.limit, dry=args.dry_run,
-            audit=not args.no_audit, audit_only=args.audit_only, notify=not args.no_notify,
-            operator_alert=not args.no_operator_alert)
+        runs.append(run(sb, api_key, y, limit=args.limit, dry=args.dry_run,
+                        audit=not args.no_audit, audit_only=args.audit_only, notify=not args.no_notify,
+                        operator_alert=not args.no_operator_alert))
+    # 두 해를 도는 1~2월에도 한 번만 알리도록 여기서 본다(#349).
+    blocked = minutes_blocked_reason(runs)
+    if blocked:
+        print('[과방위 회의록 이상] ' + blocked)
+        if not args.dry_run and not args.no_operator_alert:
+            print('  [운영자 알림] %s' % ('발송' if _alert_minutes_blocked(blocked) else '발송 실패(무시)'))
 
 
 if __name__ == '__main__':
