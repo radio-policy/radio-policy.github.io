@@ -260,7 +260,7 @@ revoke all on public.news_feed from public, anon, authenticated, service_role;
 grant SELECT on public.news_feed to anon;
 grant DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE on public.news_feed to authenticated;
 grant DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE on public.news_feed to service_role;
-grant UPDATE (is_read, content, summary, importance, urgency, locked, impact_analysis, impact_analyzed_at, urgency_lowered_by, urgency_event_of) on public.news_feed to authenticated;
+grant UPDATE (is_read, content, summary, importance, urgency, locked, impact_analysis, impact_analyzed_at) on public.news_feed to authenticated;
 
 revoke all on public.news_screen_cache from public, anon, authenticated, service_role;
 grant DELETE, INSERT, MAINTAIN, REFERENCES, SELECT, TRIGGER, TRUNCATE, UPDATE on public.news_screen_cache to authenticated;

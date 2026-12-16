@@ -602,8 +602,12 @@ create table if not exists public.news_feed (
   urgency_reason text,
   urgency_lowered_by text,
   urgency_event_of uuid,
+  urgency_v1_grade text,
+  urgency_listed_at timestamp with time zone,
+  urgency_list_of uuid,
   constraint news_feed_pkey PRIMARY KEY (id),
-  constraint news_feed_urgency_check CHECK ((urgency = ANY (ARRAY['긴급'::text, '보통'::text, '참고'::text])))
+  constraint news_feed_urgency_check CHECK ((urgency = ANY (ARRAY['긴급'::text, '보통'::text, '참고'::text]))),
+  constraint news_feed_urgency_v1_grade_check CHECK (((urgency_v1_grade IS NULL) OR (urgency_v1_grade = ANY (ARRAY['긴급'::text, '보통'::text, '참고'::text, '긴급>보통'::text, '미판정'::text]))))
 );
 alter table public.news_feed enable row level security;
 

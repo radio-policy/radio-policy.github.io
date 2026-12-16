@@ -1366,17 +1366,15 @@ declare
   v_young int := 0;
   v_old int := 0;
   v_subs text;
+  v_fb_only boolean := false;
 begin
   if p_to is null or p_to not in ('보통', '긴급') then
     return jsonb_build_object('ok', false, 'reason', 'bad_target', 'to', p_to);
   end if;
-  if p_to = '긴급' then
-    -- 단계 1: 올림 없음 — 행을 읽지도 잠그지도 않는다(단계 2에서 이 갈래를 채운다)
-    return jsonb_build_object('ok', false, 'reason', 'not_ready', 'to', p_to);
-  end if;
 
   -- 행 잠금 — 같은 기사의 두 번째 호출은 첫 호출이 끝날 때까지 기다렸다가 바뀐 값으로 조건을 본다(두 번 쓰기 없음)
-  select f.id, f.title, f.url, f.summary, f.urgency, f.origin, f.created_at, f.urgency_check_restored_at
+  select f.id, f.title, f.url, f.summary, f.urgency, f.origin, f.created_at, f.urgency_check_restored_at,
+         f.urgency_lowered_by, f.urgency_grader, f.urgency_v1_grade, f.urgency_v2_grade
     into n
     from public.news_feed f
    where f.id = p_news_id
@@ -1384,62 +1382,87 @@ begin
   if not found then
     return jsonb_build_object('ok', false, 'reason', 'not_found', 'id', p_news_id);
   end if;
-  if n.origin is not null then                       -- 버튼은 수집 기사(origin null)의 알림에만 붙는다
+  if n.origin is not null then                       -- 버튼은 수집 기사(origin null)의 알림·목록에만 붙는다
     return jsonb_build_object('ok', false, 'reason', 'origin', 'id', n.id, 'title', n.title, 'origin', n.origin);
   end if;
-  if n.urgency is distinct from '긴급' then           -- 내림 조건 ①: 지금 긴급
-    return jsonb_build_object('ok', false, 'reason', 'not_urgent', 'id', n.id, 'title', n.title, 'now', n.urgency);
-  end if;
-  if n.created_at is null or n.created_at < now() - interval '7 days' then   -- 내림 조건 ②: 수집 7일 안
-    return jsonb_build_object('ok', false, 'reason', 'too_old', 'id', n.id, 'title', n.title, 'created_at', n.created_at);
+
+  if p_to = '긴급' then
+    -- ── 올림 조건 ──
+    if n.urgency_lowered_by is null or n.urgency_lowered_by not in ('impact', 'check')
+       or n.urgency_grader is distinct from 'v2'
+       or (n.urgency_lowered_by = 'impact' and n.urgency_v1_grade is not null and n.urgency_v1_grade <> '긴급') then
+      return jsonb_build_object('ok', false, 'reason', 'not_lowered', 'id', n.id, 'title', n.title, 'now', n.urgency);
+    end if;
+    if n.urgency_check_restored_at is not null then   -- 한 번 올려 보낸 기사 — 다시 올려도 구독자에게 다시 나가지 않는다
+      return jsonb_build_object('ok', false, 'reason', 'already_restored', 'id', n.id, 'title', n.title, 'now', n.urgency);
+    end if;
+    if n.created_at is null or n.created_at < now() - interval '70 hours' then
+      return jsonb_build_object('ok', false, 'reason', 'up_too_old', 'id', n.id, 'title', n.title, 'created_at', n.created_at);
+    end if;
+    if n.urgency = '긴급' then
+      if exists (select 1 from public.importance_feedback x
+                  where x.news_id = n.id and x.team_id is null and x.user_importance = '긴급') then
+        return jsonb_build_object('ok', false, 'reason', 'already_urgent', 'id', n.id, 'title', n.title);
+      end if;
+      v_fb_only := true;                               -- 기계 경로가 긴급으로 바꾼 행 — 사람 증거(학습 행)만 채운다
+    end if;
+  else
+    -- ── 내림 조건(단계 1 그대로) ──
+    if n.urgency is distinct from '긴급' then          -- 내림 조건 ①: 지금 긴급
+      return jsonb_build_object('ok', false, 'reason', 'not_urgent', 'id', n.id, 'title', n.title, 'now', n.urgency);
+    end if;
+    if n.created_at is null or n.created_at < now() - interval '7 days' then   -- 내림 조건 ②: 수집 7일 안
+      return jsonb_build_object('ok', false, 'reason', 'too_old', 'id', n.id, 'title', n.title, 'created_at', n.created_at);
+    end if;
   end if;
 
-  -- ① 학습 기록(공통 행) — app.js setNewsImportance와 같은 칸. ai_importance = 고치기 직전 공통값(지금 긴급 —
-  --    재보도 내림 'repeat' 행은 저장 보통이라 위 조건에서 이미 거절되므로 preLowerLevel을 따로 부를 일이 없다)
+  -- ① 학습 기록(공통 행) — app.js setNewsImportance와 같은 칸(14-13 답 3: 있으면 title·summary·user_importance·updated_at, ai_importance 보존).
+  --    ai_importance(새로 넣을 때만) = 고치기 직전 공통값. 올림의 「이미 긴급」 갈래는 urgency_v2_grade(14-11 C1 — 새 기준이 매긴 값).
   v_fb := case when exists (select 1 from public.importance_feedback x where x.news_id = n.id and x.team_id is null)
                then 'update' else 'insert' end;
   insert into public.importance_feedback (news_id, title, summary, ai_importance, user_importance, updated_at)
-  values (n.id, coalesce(n.title, ''), left(coalesce(n.summary, ''), 300), n.urgency, p_to, now())
+  values (n.id, coalesce(n.title, ''), left(coalesce(n.summary, ''), 300),
+          case when v_fb_only then coalesce(n.urgency_v2_grade, n.urgency) else n.urgency end, p_to, now())
   on conflict on constraint importance_feedback_news_team_key do update
      set title = excluded.title,
          summary = excluded.summary,
          user_importance = excluded.user_importance,
          updated_at = excluded.updated_at;
 
-  -- ② 공통 등급
-  update public.news_feed set urgency = p_to, importance = p_to where id = n.id;
+  if not v_fb_only then
+    -- ② 공통 등급
+    update public.news_feed set urgency = p_to, importance = p_to where id = n.id;
 
-  -- ③ 당일 브리핑 🔴 — app.js syncBriefingUrgency와 같은 규칙: 오늘(KST) 브리핑에 [ID:<id>]가 든 **첫 줄**만,
-  --    긴급이면 머리 「•」 뒤에 🔴 붙이기, 긴급이 아니면 첫 🔴(와 뒤 공백) 빼기. 실패해도 ①②는 남는다(대시보드도 실패를 무시한다).
-  begin
-    v_tag := '[ID:' || n.id::text || ']';
-    select b.content into v_content from public.daily_briefings b where b.briefing_date = v_today for update;
-    if found and v_content is not null and strpos(v_content, v_tag) > 0 then
-      v_lines := string_to_array(v_content, E'\n');
-      for i in 1 .. coalesce(array_length(v_lines, 1), 0) loop
-        if strpos(v_lines[i], v_tag) > 0 then
-          if p_to = '긴급' and strpos(v_lines[i], '🔴') = 0 then
-            v_lines[i] := regexp_replace(v_lines[i], '^(\s*•\s*)', '\1🔴 ');
-            v_changed := true;
-          elsif p_to <> '긴급' and strpos(v_lines[i], '🔴') > 0 then
-            v_lines[i] := regexp_replace(v_lines[i], '🔴\s*', '');
-            v_changed := true;
+    -- ③ 당일 브리핑 🔴 — app.js syncBriefingUrgency와 같은 규칙: 오늘(KST) 브리핑에 [ID:<id>]가 든 **첫 줄**만,
+    --    긴급이면 머리 「•」 뒤에 🔴 붙이기, 긴급이 아니면 첫 🔴(와 뒤 공백) 빼기. 실패해도 ①②는 남는다(대시보드도 실패를 무시한다).
+    begin
+      v_tag := '[ID:' || n.id::text || ']';
+      select b.content into v_content from public.daily_briefings b where b.briefing_date = v_today for update;
+      if found and v_content is not null and strpos(v_content, v_tag) > 0 then
+        v_lines := string_to_array(v_content, E'\n');
+        for i in 1 .. coalesce(array_length(v_lines, 1), 0) loop
+          if strpos(v_lines[i], v_tag) > 0 then
+            if p_to = '긴급' and strpos(v_lines[i], '🔴') = 0 then
+              v_lines[i] := regexp_replace(v_lines[i], '^(\s*•\s*)', '\1🔴 ');
+              v_changed := true;
+            elsif p_to <> '긴급' and strpos(v_lines[i], '🔴') > 0 then
+              v_lines[i] := regexp_replace(v_lines[i], '🔴\s*', '');
+              v_changed := true;
+            end if;
+            exit;
           end if;
-          exit;
+        end loop;
+        if v_changed then
+          update public.daily_briefings set content = array_to_string(v_lines, E'\n') where briefing_date = v_today;
+          v_brief := 'changed';
         end if;
-      end loop;
-      if v_changed then
-        update public.daily_briefings set content = array_to_string(v_lines, E'\n') where briefing_date = v_today;
-        v_brief := 'changed';
       end if;
-    end if;
-  exception when others then
-    v_brief := 'error';
-  end;
+    exception when others then
+      v_brief := 'error';
+    end;
+  end if;
 
-  -- ④ 답 문구용(읽기만): 발송 보류가 켜져 있고 이 기사의 재확인 대상 큐 행(공통 urgent · 단위 news 긴급)이 전부 보류 분 안이면
-  --    「발송 전」(before_send), 큐 행이 하나도 없으면 not_queued, 그 밖은 maybe_sent.
-  --    보류 설정 읽기는 send-subscriber-briefing과 같다 — minutes > 0 ∧ until > 지금일 때만 켬, 못 읽으면 꺼짐으로.
+  -- ④ 답 문구용(읽기만): 발송 보류 분(올림 답의 「10~20분」 / 내림 답의 「발송 전」 판정). 보류 설정 읽기는 send-subscriber-briefing과 같다.
   begin
     select c.value::jsonb into v_cfg from public.app_config c where c.key = 'subscriber_hold';
     if v_cfg is not null and coalesce((v_cfg ->> 'minutes')::numeric, 0) > 0
@@ -1449,6 +1472,16 @@ begin
   exception when others then
     v_hold := 0;
   end;
+
+  if p_to = '긴급' then
+    return jsonb_build_object(
+      'ok', true, 'did', 'up', 'id', n.id, 'title', n.title,
+      'before', n.urgency, 'after', p_to, 'fb_only', v_fb_only,
+      'feedback', v_fb, 'briefing', v_brief, 'lowered_by', n.urgency_lowered_by, 'hold_min', v_hold);
+  end if;
+
+  -- 내림: 이 기사의 재확인 대상 큐 행(공통 urgent · 단위 news 긴급)이 전부 보류 분 안이면 「발송 전」(before_send),
+  --       큐 행이 하나도 없으면 not_queued, 그 밖은 maybe_sent(단계 1 그대로).
   if n.url is not null then
     select count(*) filter (where q.created_at > now() - make_interval(secs => v_hold * 60)),
            count(*) filter (where q.created_at <= now() - make_interval(secs => v_hold * 60))
@@ -1456,7 +1489,7 @@ begin
       from public.subscriber_queue q
      where q.news_url = n.url
        and (q.topic = 'urgent' or (q.topic = 'news' and q.level = '긴급'))
-       and q.created_at >= n.created_at - interval '1 hour';   -- 기사 저장 뒤의 큐 행만(7일 안 — created_at 색인으로 좁힌다)
+       and q.created_at >= n.created_at - interval '1 hour';
   end if;
   v_subs := case when v_young + v_old = 0 then 'not_queued'
                  when v_hold > 0 and v_old = 0 then 'before_send'
