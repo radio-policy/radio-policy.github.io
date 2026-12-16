@@ -503,6 +503,13 @@ def build_flow(snap: dict, grades: dict = None, meet_ids=(), inject=()) -> dict:
             runs[-1]['last'] = r['_t']
         else:
             runs.append({'ids': [r['id']], 'last': r['_t']})
+    # 같은 실행에 저장된 기사는 저장 시각이 같아 순서를 모른다 → 운영의 '[실행내묶음]' 기록에 남은 대표를 맨 앞에(나머지는 그대로).
+    # 실행 안 순서가 대표를 정하므로(crawler.cluster_star) 이것이 없으면 대표가 뒤바뀌고 ①-2 되풀이가 짝을 놓친다(재검토 M1, 12-11).
+    heads = recorded_verdicts(snap)['run']
+    for run in runs:
+        ts = {by_id[i].get('title') or '' for i in run['ids']}
+        hs = {heads[t] for t in ts if t in heads}
+        run['ids'].sort(key=lambda i: 0 if (by_id[i].get('title') or '') in hs else 1)
     for run in runs:
         run['at'] = datetime.fromtimestamp(run['last'] + RUN_LAG_S, timezone.utc)
     edits = sorted(((_key(t)[1], r['id'], g) for r in news for t, g in r['_edits'] if _key(t)[1] is not None))
