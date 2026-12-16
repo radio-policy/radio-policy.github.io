@@ -23,6 +23,14 @@ try:
 except Exception:
     pass
 
+# 회사 PC 원격접속 연결 중의 HTTPS 검사(#348) — sb_client·api_usage를 안 부르는 스크립트(backfill_embeddings·import_regulatory_kb)도
+# 이 모듈은 부르므로 여기서 인증서 묶음을 잡는다(스위치 없는 PC·Actions는 무동작, #350)
+try:
+    import ca_bundle as _ca_bundle
+    _ca_bundle.apply_env()
+except Exception:
+    pass
+
 import requests
 
 VOYAGE_URL = 'https://api.voyageai.com/v1/embeddings'

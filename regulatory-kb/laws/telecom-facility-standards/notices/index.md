@@ -7,3 +7,5 @@
 * [방송통신설비의 기술기준 적합시험 결과 기록·관리 대상 설비 고시](test_record_target_notice.md) - 과학기술정보통신부고시 제2017-4호
 * [방송통신표준](broadcasting_telecom_standard.md) - 국립전파연구원고시 제2013-7호
 * [방송통신표준화지침](broadcasting_telecom_standardization_guideline.md) - 국립전파연구원고시 제2017-8호
+* [방송통신설비의 내진 시험방법](seismic_test_method.md) - 국립전파연구원공고 제2026-56호
+* [전력유도전압의 구체적 산출방법에 대한 기술기준](power_induction_voltage_standard.md) - 국립전파연구원고시 제2014-11호

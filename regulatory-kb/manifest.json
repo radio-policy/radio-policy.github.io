@@ -1,7 +1,7 @@
 {
   "schema": "regulatory-kb-manifest/v1",
-  "updated": "2026-10-31",
-  "entry_count": 366,
+  "updated": "2026-12-16",
+  "entry_count": 378,
   "dedup_key_rule": "정규화 제목(버전 수식어 '(구버전)' 등 제거) + '|' + law_type. 같은 dedup_key = 같은 법령(버전만 다를 수 있음).",
   "on_readd_rule": {
     "same_law_number": "동일 법령번호 재추가 → 기존 path에 덮어쓰기(idempotent). 신규 파일 생성 금지.",
@@ -3709,6 +3709,126 @@
       "enforcement_date": "2026-09-10",
       "concept_type": "Notice",
       "path": "laws/telecom-business-act/notices/kcc_mediation_regulation_2026_26.md",
+      "status": "current"
+    },
+    {
+      "dedup_key": "재난안전통신망 운영 및 사용에 관한 규정|행정안전부고시",
+      "title": "재난안전통신망 운영 및 사용에 관한 규정",
+      "law_type": "행정안전부고시",
+      "law_number": "제2026-46호",
+      "enforcement_date": "2026-07-07",
+      "concept_type": "Notice",
+      "path": "laws/disaster-safety/notices/disaster_comm_network_operation.md",
+      "status": "current"
+    },
+    {
+      "dedup_key": "기지국 접속정보의 요청·제공 및 이용 등에 관한 고시|행정안전부고시",
+      "title": "기지국 접속정보의 요청·제공 및 이용 등에 관한 고시",
+      "law_type": "행정안전부고시",
+      "law_number": "제2023-65호",
+      "enforcement_date": "2023-08-17",
+      "concept_type": "Notice",
+      "path": "laws/disaster-safety/notices/cell_access_info_notice.md",
+      "status": "hidden"
+    },
+    {
+      "dedup_key": "방송통신설비의 내진 시험방법|국립전파연구원공고",
+      "title": "방송통신설비의 내진 시험방법",
+      "law_type": "국립전파연구원공고",
+      "law_number": "제2026-56호",
+      "enforcement_date": "2026-10-16",
+      "concept_type": "Notice",
+      "path": "laws/telecom-facility-standards/notices/seismic_test_method.md",
+      "status": "current"
+    },
+    {
+      "dedup_key": "전력유도전압의 구체적 산출방법에 대한 기술기준|국립전파연구원고시",
+      "title": "전력유도전압의 구체적 산출방법에 대한 기술기준",
+      "law_type": "국립전파연구원고시",
+      "law_number": "제2014-11호",
+      "enforcement_date": "2014-07-02",
+      "concept_type": "Notice",
+      "path": "laws/telecom-facility-standards/notices/power_induction_voltage_standard.md",
+      "status": "current"
+    },
+    {
+      "dedup_key": "무선방위측정장치 보호구역 관리지침|중앙전파관리소예규",
+      "title": "무선방위측정장치 보호구역 관리지침",
+      "law_type": "중앙전파관리소예규",
+      "law_number": "제192호",
+      "enforcement_date": "2024-07-08",
+      "concept_type": "Notice",
+      "path": "laws/radio-act/radio-admin-notices/df_protection_zone_guideline.md",
+      "status": "current"
+    },
+    {
+      "dedup_key": "망 중립성 및 인터넷 트래픽 관리에 관한 가이드라인|과학기술정보통신부매뉴얼",
+      "title": "망 중립성 및 인터넷 트래픽 관리에 관한 가이드라인",
+      "law_type": "과학기술정보통신부매뉴얼",
+      "law_number": "제1호",
+      "enforcement_date": "2021-01-11",
+      "concept_type": "Notice",
+      "path": "laws/telecom-business-act/notices/net_neutrality_guideline.md",
+      "status": "current"
+    },
+    {
+      "dedup_key": "집합건물 등의 전기통신서비스 독점계약 금지 세부기준|방송미디어통신위원회고시",
+      "title": "집합건물 등의 전기통신서비스 독점계약 금지 세부기준",
+      "law_type": "방송미디어통신위원회고시",
+      "law_number": "제2026-11호",
+      "enforcement_date": "2026-05-18",
+      "concept_type": "Notice",
+      "path": "laws/telecom-business-act/notices/building_exclusive_contract_notice.md",
+      "status": "current"
+    },
+    {
+      "dedup_key": "전송자격인증기준 등에 관한 고시|방송미디어통신위원회고시",
+      "title": "전송자격인증기준 등에 관한 고시",
+      "law_type": "방송미디어통신위원회고시",
+      "law_number": "제2026-1호",
+      "enforcement_date": "2026-04-28",
+      "concept_type": "Notice",
+      "path": "laws/telecom-business-act/notices/sms_sender_certification_notice.md",
+      "status": "current"
+    },
+    {
+      "dedup_key": "회계위반에 대한 과징금 부과 세부기준|과학기술정보통신부고시",
+      "title": "회계위반에 대한 과징금 부과 세부기준",
+      "law_type": "과학기술정보통신부고시",
+      "law_number": "제2026-34호",
+      "enforcement_date": "2026-04-28",
+      "concept_type": "Notice",
+      "path": "laws/telecom-business-act/notices/accounting_violation_penalty.md",
+      "status": "current"
+    },
+    {
+      "dedup_key": "긴급중지명령에 관한 업무처리 규정|방송미디어통신위원회고시",
+      "title": "긴급중지명령에 관한 업무처리 규정",
+      "law_type": "방송미디어통신위원회고시",
+      "law_number": "제2026-5호",
+      "enforcement_date": "2026-04-28",
+      "concept_type": "Notice",
+      "path": "laws/telecom-business-act/notices/emergency_suspension_order_notice.md",
+      "status": "current"
+    },
+    {
+      "dedup_key": "통신 분야 개인정보 전송에 관한 고시|개인정보보호위원회고시",
+      "title": "통신 분야 개인정보 전송에 관한 고시",
+      "law_type": "개인정보보호위원회고시",
+      "law_number": "제2025-2,2025-8호",
+      "enforcement_date": "2025-03-13",
+      "concept_type": "Notice",
+      "path": "laws/privacy-act/notices/telecom_data_portability_notice.md",
+      "status": "current"
+    },
+    {
+      "dedup_key": "개인정보 보호법 위반에 대한 과징금 부과기준|개인정보보호위원회고시",
+      "title": "개인정보 보호법 위반에 대한 과징금 부과기준",
+      "law_type": "개인정보보호위원회고시",
+      "law_number": "제2026-12호",
+      "enforcement_date": "2026-09-11",
+      "concept_type": "Notice",
+      "path": "laws/privacy-act/notices/privacy_penalty_criteria.md",
       "status": "current"
     }
   ]

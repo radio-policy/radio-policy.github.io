@@ -58,3 +58,8 @@
 * [기간통신사업의 양수·합병 인가 등의 심사기준 및 절차](acquisition_merger_review_criteria.md) - 과학기술정보통신부고시 제2019-46호
 * [공익성심사의 대상이 되는 기간통신사업자의 범위](public_interest_review_scope.md) - 과학기술정보통신부고시 제2017-7호
 * [방송통신위원회 재정 및 알선 등에 관한 규정](kcc_mediation_regulation.md) - 방송미디어통신위원회고시 제2024-5호
+* [망 중립성 및 인터넷 트래픽 관리에 관한 가이드라인](net_neutrality_guideline.md) - 과학기술정보통신부매뉴얼 제1호(법령이 아닌 가이드라인)
+* [집합건물 등의 전기통신서비스 독점계약 금지 세부기준](building_exclusive_contract_notice.md) - 방송미디어통신위원회고시 제2026-11호
+* [전송자격인증기준 등에 관한 고시](sms_sender_certification_notice.md) - 방송미디어통신위원회고시 제2026-1호
+* [회계위반에 대한 과징금 부과 세부기준](accounting_violation_penalty.md) - 과학기술정보통신부고시 제2026-34호
+* [긴급중지명령에 관한 업무처리 규정](emergency_suspension_order_notice.md) - 방송미디어통신위원회고시 제2026-5호
