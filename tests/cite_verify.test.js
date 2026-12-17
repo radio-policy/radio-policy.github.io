@@ -625,7 +625,18 @@ function ok(name, cond, extra) {
   var j1True = async function () { return '[{"id":1,"verdict":"일치","reason":""}]'; };
   var called2 = 0;
   var v55g = await CV.verifyCitations({ answer: ans55, chunks: [a55], callHaiku: j1True, callJudge2: async function () { called2++; return '[]'; } });
-  eq('#284: 1차가 일치여도 2차를 부른다 — 결과 없으면 한 번 더, 그래도 없으면 1차 결과(일치 → 초록)', [called2, v55g.verdicts[0].status, v55g.verdicts[0].judge.verdict, v55g.verdicts[0].judge2Error], [2, 'ok', '일치', '2차 판정 결과 없음']);
+  // #353(2026-12-16): 그래도 없으면 1차가 일치여도 초록이 아니라 회색(12-16 전에는 'ok')
+  eq('#284·#353: 1차가 일치여도 2차를 부른다 — 결과 없으면 한 번 더, 그래도 없으면 회색(1차는 judge에 남음)', [called2, v55g.verdicts[0].status, v55g.verdicts[0].judge.verdict, v55g.verdicts[0].judge2Error, v55g.verdicts[0].reason, /\[원문 미확인 — 자동 대조 못 함, 직접 확인: 전기통신사업법 제55조제2항\]/.test(v55g.answer)],
+     [2, 'unjudged', '일치', '2차 판정 결과 없음', '2차 판정을 못 마침(1차만 일치)', true]);
+  var v55k = await CV.verifyCitations({ answer: ans55, chunks: [a55], callHaiku: j1True, callJudge2: async function () { throw new Error('HTTP 529'); } });
+  eq('#353: 1차 일치 + 2차 호출 오류 두 번 → 회색', [v55k.verdicts[0].status, v55k.verdicts[0].judge2Error, /\[원문 미확인 — 자동 대조 못 함, 직접 확인: 전기통신사업법 제55조제2항\]/.test(v55k.answer), /원문 확인됨/.test(v55k.answer)],
+     ['unjudged', 'HTTP 529', true, false]);
+  var a55one = { id: 552, doc_name: ACT5, article_no: '55조(손해배상)', chunk_index: 191, content: a55.content };
+  var ans55two = ans55 + '\n- 손해배상 ①: 제51조의3제1항 또는 제2항에 따른 조치가 있는 경우 그 위반행위로 피해를 입은 자는 손해배상을 청구할 수 있습니다 [원문 확인됨: 전기통신사업법 제55조제1항]';
+  var j1True2 = async function () { return '[{"id":1,"verdict":"일치","reason":""},{"id":2,"verdict":"일치","reason":""}]'; };
+  var v55l = await CV.verifyCitations({ answer: ans55two, chunks: [a55, a55one], callHaiku: j1True2,
+    callJudge2: async function (s, u) { if (/제55조제2항|55조 제2항/.test(u)) throw new Error('refusal'); return '[{"id":1,"verdict":"일치","reason":""}]'; } });
+  eq('#353: 두 인용 중 2차가 실패한 하나만 회색, 2차 일치는 초록', v55l.verdicts.map(function (v) { return [v.status, v.judge2Error || null]; }), [['unjudged', 'refusal'], ['ok', null]]);
   var v55h = await CV.verifyCitations({ answer: ans55, chunks: [a55], callHaiku: j1True,
     callJudge2: async function () { return '[{"id":1,"verdict":"불일치","source_span":"제52조제1항에 따른 조치가 있는 경우에 금지행위로 피해를 입은 자는","claim_span":"피해 이용자는","reason":"피해자 범위를 이용자로 좁힘"}]'; } });
   eq('#284: 1차 일치라도 2차가 근거 있는 불일치면 주황(메모는 2차 사유)', [v55h.verdicts[0].status, v55h.verdicts[0].judge.verdict, v55h.verdicts[0].judge2.grounded, /\[원문 미확인 — 전기통신사업법 제55조제2항과 대조해 판정기가 다르다고 봄\(직접 확인\): 피해자 범위를 이용자로 좁힘/.test(v55h.answer)], ['mismatch', '일치', true, true]);

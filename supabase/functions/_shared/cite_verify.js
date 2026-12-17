@@ -2969,7 +2969,7 @@
         // (재량 「할 수 있다」→「한다」·한정어 생략). 전부 보내면 19개 중 18개 주황, 맞는 인용의 거짓 주황 0 → 약 1%.
         // 2차는 **항목 하나 = 호출 하나**(잰 꼴 그대로, 동시 JUDGE2_CONCURRENCY) — 한 답의 항목을 묶어 보내는 꼴은 잰 적이 없고
         // 예전 1차 오판(다른 항목 원문을 읽음)·출력 잘림(#281)이 다시 날 수 있다.
-        // 1차는 지시문 그대로 함께 돌려 judge에 남긴다(1·2차 갈림 집계용) — 2차가 두 번 다 실패한 항목만 1차 결과로 물러난다(일치 → 초록, 그 밖 → 회색).
+        // 1차는 지시문 그대로 함께 돌려 judge에 남긴다(1·2차 갈림 집계용) — 2차가 두 번 다 실패한 항목은 회색(#353 — 12-16 전에는 1차 일치면 초록이었다).
         // 2차: 불일치 + 두 구절 실재(grounded) → 주황, 일치 → 초록(D2), 판단불가·구절 확인 실패 → 회색.
         const both = await Promise.all([
           judgeCitations(items, args.callHaiku).then(function (v) { return { v: v }; }, function (e) { return { err: String(e && e.message || e) }; }),
@@ -2991,7 +2991,9 @@
           }
           r.judge2Error = (s && s.err) || '2차 판정 결과 없음';
           if (!v1) { r.status = 'unjudged'; r.reason = r1.err ? '판정 호출 실패' : '판정 결과 없음'; }
-          else if (v1.verdict === '일치') { r.status = 'ok'; r.reason = null; }
+          // 1차 「일치」만 남아도 초록으로 두지 않는다(#353, 2026-12-16 — 사내 43626e5ef와 같은 규칙): #284가 전부를 2차로 보낸 까닭이 1차가 틀린 인용 19개 중
+          // 10개를 일치라 한 것이라, 2차가 빠진 때(HTTP 오류·빈 결과·거절 — 거절은 다시 보내도 또 거절될 수 있다)만 그 약한 판정을 믿을 까닭이 없다. 1차는 judge에 남는다.
+          else if (v1.verdict === '일치') { r.status = 'unjudged'; r.reason = '2차 판정을 못 마침(1차만 일치)'; }
           else { r.status = 'unclear'; r.reason = '2차 판정 실패'; }
         });
         // ② 다른 판 재판정 — 규칙 B(2026-10-10, 2단계 Fable 판정 §3-3 · 사내 1702debe와 같은 조건): 같은 조의 판이 둘 이상인데 **표지 없이 기본 판(현행)을
@@ -3000,7 +3002,7 @@
         // 이미 한 번 불일치가 난 항목이라 1차를 초록을 막는 쪽으로만 쓴다), 아니면 첫 판 판정·메모 그대로(주황이면 「현행 판과 대조 — 」 머리). altJudged에 남긴다.
         // 표지(번호·시행일·낱말)가 고른 판의 불일치는 답의 판 표기 오류라 재판정하지 않는다 — 「현행 ② 글 그대로 + (법률 제21553호)」가 vbSkip으로 시행예정판과
         // 대조돼 불일치인데 다른 판(현행)에서 일치하면 번호째 초록이 됐다(판정 §3-2 반례 1, 사내 재현). 두 판 다중 원문(verDocs)·조문 여럿(multi)은 하지 않는다.
-        // 2차가 두 번 다 실패하면 초록이 아니다(사내 _judge_gate는 그때 1차 일치로 초록 — 다른 점, 사내에 알림).
+        // 2차가 두 번 다 실패하면 초록이 아니다(첫 판정과 같다 — #353, 사내 _judge_gate도 12-16부터 같은 규칙).
         const alts = [];
         toJudge.forEach(function (r, i) {
           // 두 판 글이 같으면(normQ — 띄어쓰기·조각 경계만 다른, 개정 안 된 조문) 재판정하지 않는다(#294-보론2, 2026-10-10 — 사내 실재연, 운영자 결정 「지금 고침」):
@@ -3119,7 +3121,7 @@
           verbatim: !!r.verbatim, overlap: typeof r.overlap === 'number' ? Math.round(r.overlap * 100) / 100 : null, cmp: cmpLabelOf(r, false) || null };
         if (r.auto) v.auto = 'quote';
         if (r.judge2) v.judge2 = r.judge2;                    // 2차 판정(#284부터 판정 대상 전부, #280은 1차 불일치만) — 1·2차가 갈린 건수를 나중에 셀 수 있게
-        if (r.judge2Error) v.judge2Error = r.judge2Error.slice(0, 200);   // 2차가 두 번 다 실패 → 1차 결과로 물러남
+        if (r.judge2Error) v.judge2Error = r.judge2Error.slice(0, 200);   // 2차가 두 번 다 실패 → 회색(1차 결과는 judge에, #353)
         if (r.srcPrompt) v.srcPrompt = r.srcPrompt;           // 판정 원문 출처(#284): swap 지침서 대신 실DB 조문 · kept 지침서 글 · failed 못 받음(회색)
         if (r.lawGuess) { v.lawGuess = r.lawGuess; v.guessEvidence = !!r.guessEvidence; v.guessLabel = r.guessLabel || null; }   // 이름 없는 참조의 법령 추측(#286, number #288)
         if (r.multi) v.multi = r.multi.map(function (x) { return articleLabel(x.lawDoc || docFamily(x.doc), x.key, x.paras, x.items); });   // 다중 원문(#288 ⓓ′)
