@@ -1743,13 +1743,25 @@
   }
   // 못 찾음 말과 조문·별표 번호가 한 문장에 있지 않은 두 꼴(#354-보론) → [{ s, at, end }] 적힌 순
   //  ⓐ 제목·굵은 줄·쌍점으로 끝난 줄이 「검색 자료에 없는 …」이면 바로 아래 목록의 항목 줄들(빈 줄은 건너뛰고, 목록이 아닌 줄에서 끝. 제목이 목록 항목이면 더 들여 쓴 항목만)
-  //  ⓑ 「이 조문은 … 검색 자료에 없습니다」(스스로는 번호가 없는 문장)이면 같은 줄의 바로 앞 문장 — 그 문장에 조문·별표가 딱 하나일 때만
+  //  ⓑ 「이 조문은 … 검색 자료에 없습니다」(스스로는 번호가 없는 문장)이면 같은 줄의 바로 앞 문장 — 그 문장에 조문·별표가 딱 하나일 때만(「이 조문들」·주어 없는 「이번 검색 자료에 없으므로 …」는 넷까지, 이름 붙은 것만)
   const ANNEX_FILL_LIST_HEAD_RE = /(?:(?:검색\s*자료|참조\s*자료|검색\s*결과|발췌)(?:에|에서)?(?:는|엔)?\s*(?:원문(?:이|을)?\s*)?|원문(?:이|을)?\s*)(?:없는|빠진|포함되지\s*않은|실리지\s*않은|찾지\s*못한|확인하지\s*못한|확인되지\s*않은|확인할\s*수\s*없는)/;
   const ANNEX_FILL_ITEM_RE = /^(\s*)(?:[-*•·]\s+|\d+[.)]\s+|\|)/;
   const ANNEX_FILL_REF_RE = /제\s?\d+\s?조|별표\s*(?:제\s*)?\d/;
+  const ANNEX_FILL_LACK = '(?:없(?!이|애)|포함되(?:어\\s*있)?지\\s*않|실리지\\s*않|제공되지\\s*않|찾지\\s*못|확인되지\\s*않|확인하지\\s*못|확인할\\s*수\\s*없)';
+  const ANNEX_FILL_REF_SRC = '(?:제\\s?\\d+\\s?조|별표\\s*(?:제\\s*)?\\d)';
+  const ANNEX_FILL_ORDER_RES = [
+    new RegExp('(?:검색\\s*자료|참조\\s*자료|검색\\s*결과|발췌)(?:에|에서)(?:는|도)?\\s[^\\n]{0,90}?' + ANNEX_FILL_REF_SRC + '[^\\n]{0,60}?' + ANNEX_FILL_LACK),
+    new RegExp(ANNEX_FILL_REF_SRC + '[^\\n]{0,40}?원문(?:은|이|을|도)?\\s[^\\n]{0,15}?' + ANNEX_FILL_LACK),
+    new RegExp(ANNEX_FILL_REF_SRC + '[^\\n]{0,40}?원문(?:으로|을|과|이)?\\s*(?:직접\\s*|반드시\\s*|별도로\\s*|따로\\s*)?(?:확인|대조)(?:해야|이\\s*필요|하시|할\\s*필요|합니다|하십|하세요|필요)'),
+  ];
+  const ANNEX_FILL_TAG_RE = /\[원문 (?:확인됨|미확인|없음|과 다름)[^\]]*\]/g;          // 기계 꼬리표(초안에는 없다 — 저장된 답을 재연할 때만) 속 말은 읽지 않는다
   const ANNEX_FILL_BACK_RE = /^\s*(?:[-*•·]\s+)?(?:\*\*)?(?:다만|단|그러나|하지만)?,?\s*(?:이|해당|위|그)\s*(?:조문|조항|별표|규정|기준|표)/;
+  //  ⓒ 한 문장이지만 어순이 다른 것 — 「검색 자료에는 시행령 제115조 원문이 없습니다」「제115조 원문은 실리지 않았다」「제115조 원문을 확인해야 합니다」(다 실린 것이면 뒤에서 빠진다)
+  //     ⓐ·ⓒ는 이름을 그 항목·문장 안에서 찾는다(annexFillItemSpan):
   //     목록의 항목은 서로 딴 법령이라 이름을 항목 안에서 찾는다 — 이름(또는 앞 항목의 법령에 붙는 「시행령·시행규칙·법·영」)이 붙은 첫 번호부터, 이름이 흐린 번호(「고시 제5조」) 앞까지.
   //     이름 없는 항목(「별표 8의 …」)은 읽지 않는다(12-17: 이어받으면 앞 항목의 법령에 잘못 붙었다 — 「고시 제5조」 → 전파법 시행령 제5조)
+  const ANNEX_FILL_BARE_RE = /^\s*(?:다만|단|그러나|하지만)?,?\s*(?:모두\s*|둘\s*다\s*)?(?:이번\s*)?(?:검색\s*자료|검색\s*결과|참조\s*자료)(?:에|에서)(?:는|도)?\s*(?:원문(?:이|은)?\s*)?(?:없|포함되|실리지|찾지)/;
+  const ANNEX_FILL_MANY_RE = /^\s*(?:다만|단)?,?\s*(?:(?:이|해당|위)\s*(?:조문|조항|별표|규정|기준|표)들|(?:이\s*)?(?:두|세|네)\s*(?:조문|조항|별표|규정))/;
   function annexFillItemSpan(line) {
     const CV = root.CiteVerify;
     if (!CV) return null;
@@ -1784,19 +1796,35 @@
       let start = 0, m;
       while ((m = re.exec(l))) { parts.push([start, m.index + 1]); start = m.index + 1; }
       if (start < l.length) parts.push([start, l.length]);
+      parts.forEach(function (q) {
+        const s = l.slice(q[0], q[1]).replace(ANNEX_FILL_TAG_RE, function (x) { return ' '.repeat(x.length); });
+        if (!ANNEX_FILL_ORDER_RES.some(function (r) { return r.test(s); })) return;
+        const sp = annexFillItemSpan(s);
+        if (sp) out.push({ s: s.slice(sp[0], sp[1]), at: at[i] + q[0] + sp[0], end: at[i] + q[0] + sp[1] });
+      });
       for (let k = 1; k < parts.length; k++) {
         const s = l.slice(parts[k][0], parts[k][1]), p = l.slice(parts[k - 1][0], parts[k - 1][1]);
-        if (!ANNEX_FILL_BACK_RE.test(s) || ANNEX_FILL_REF_RE.test(s) || !ANNEX_FILL_NEG_RE.test(s)) continue;
+        const many = ANNEX_FILL_BARE_RE.test(s) || ANNEX_FILL_MANY_RE.test(s);
+        if (!(many || ANNEX_FILL_BACK_RE.test(s)) || ANNEX_FILL_REF_RE.test(s) || !ANNEX_FILL_NEG_RE.test(s)) continue;
         const refs = annexFillTold(p).map(function (no) { return 'x' + no; });
         (p.match(/제\s?\d+\s?조(?:\s?의\s?\d+)?/g) || []).forEach(function (x) { const y = x.replace(/\s/g, ''); if (refs.indexOf(y) === -1) refs.push(y); });
         if (refs.length === 1) out.push({ s: p, at: at[i] + parts[k - 1][0], end: at[i] + parts[k - 1][1] });
+        else if (many && refs.length > 1 && refs.length <= 4) {
+          const sp = annexFillItemSpan(p);
+          if (sp) out.push({ s: p.slice(sp[0], sp[1]), at: at[i] + parts[k - 1][0] + sp[0], end: at[i] + parts[k - 1][0] + sp[1] });
+        }
       }
     });
     return out;
   }
   // 문장 안에서 읽은 자리(spots)에 위 두 꼴을 더한다 — 이미 읽은 자리와 겹치면 빼고, 적힌 순으로
   function annexFillWithListed(draft, spots, make) {
-    const more = annexFillListed(draft).filter(function (x) { return !spots.some(function (q) { return q.at < x.end && x.at < q.end; }); }).map(make).filter(Boolean);
+    const more = [];
+    annexFillListed(draft).forEach(function (x) {                                             // 목록 항목이면서 어순 꼴인 것처럼 겹치면 하나만
+      if (spots.concat(more).some(function (q) { return q.at < x.end && x.at < q.end; })) return;
+      const y = make(x);
+      if (y) more.push(y);
+    });
     return more.length ? spots.concat(more).sort(function (a, b) { return a.at - b.at; }) : spots;
   }
   // 초안에서 못 찾았다고 적은 문장 → [{ s, at, end, kind('neg'|'learn'), nos }] 적힌 순. 줄 단위, 줄 안은 「. 」(마침표 + 공백) 단위. 제목 아래 목록·되짚은 문장은 annexFillListed.
@@ -2044,7 +2072,16 @@
     const arts = [], seenArt = {};
     artRefs.forEach(function (x) {
       if (keys.indexOf(x.key) === -1) return;
-      const p = annexFillPick(x, af.famsOf[x.key] || [], af.all, false);
+      let p = annexFillPick(x, af.famsOf[x.key] || [], af.all, false);
+      if (!p.fam && O.listed) {                                  // 이어받은 법령에 그 번호가 없다(앞에 전기통신사업법이 나온 뒤의 「시행령 제115조」) → 초안이 같은 번호를 이름째 적은 곳이 모두 한 법령이면 그 법령(#354-보론)
+        const fs2 = [];
+        ms.forEach(function (y) {
+          if (y.kind !== 'art' || y.key !== x.key || !y.info || !y.info.candidates || y.info.weak) return;
+          const q = annexFillPick(y, af.famsOf[x.key] || [], af.all, false);
+          if (q.fam && fs2.indexOf(q.fam) === -1) fs2.push(q.fam);
+        });
+        if (fs2.length === 1) p = { fam: fs2[0], why: null };
+      }
       const r = { key: x.key, fam: p.fam, doc: p.fam ? af.docOf[p.fam + '|' + x.key] : null, rows: [], state: null, why: p.why, pick: null };
       if (p.fam) { if (seenArt[r.doc + '|' + x.key]) return; seenArt[r.doc + '|' + x.key] = 1; }
       arts.push(r);
