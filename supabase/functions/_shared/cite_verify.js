@@ -223,6 +223,29 @@
     }
     return out;
   }
+  // 호 번호 찾기(#355, 2026-12-17). 호는 줄 첫머리 「N. 」(N의M. )로 적힌다(LINE_ITEM_RE). 그런데 일부 고시 조각은 줄바꿈이 통째로 없어
+  // (실DB: 무선종사자 자격·정원 배치기준 고시·접지설비 등 기술기준·검사업무 처리기준·재난 시 공동이용 고시 — 「…다음과 같다.1. 통신운용 … 있다.2. 기술운용 …」,
+  // 「…행하는 경우2. 영 제21조…」) 줄 첫머리 규칙이 호를 하나도 못 찾았고, 맞게 옮긴 인용에도 「자동 대조 못 함」(nocheck)이 붙었다(사외 저장 판정 570개 중 16개).
+  // 그래서 글 속 「N. 」도 호 번호로 읽되, 본문 숫자를 호로 잘못 읽지 않게 셋을 지킨다:
+  //  ⓐ 앞 글자(한두 칸 띄움은 건너뜀)가 숫자·「,」「/」「-」「~」·「제」「의」이거나, 숫자 뒤 「.」이면 번호가 아니다(날짜 2015.1.1.·2020. 8. 26.·소수 156.8·「제5조의2.」)
+  //  ⓑ 1호부터 차례로 이어지는 사슬만 호로 본다(1 → 2 → 3 …, 「N의M」은 N 뒤) — 2호까지 닿아야 호 구조로 인정(「1.」 하나는 우연일 수 있다)
+  //  ⓒ 인용한 호가 사슬에 있을 때만 검사를 통과시키고 없으면 종전 그대로(nocheck·원문 없음) — 이 규칙은 결과를 「통과」 쪽으로만 바꾼다
+  // 호 검사는 「그 번호가 원문에 있나」만 본다 — 판정기에는 종전처럼 조문 전체가 간다. 뒤보기 정규식을 쓰지 않는다(이 파일은 화면에서도 읽는다, #290 규칙).
+  const LINE_ITEM_RE = /(^|\n)\s*\d+(의\d+)?\.\s/;
+  function inlineItemLabels(text) {
+    const t = String(text || ''), re = /(\d+)(?:의(\d+))?\.\s/g, got = new Set();
+    let want = 1, m;
+    while ((m = re.exec(t))) {
+      let j = m.index - 1;
+      while (j >= 0 && m.index - j <= 2 && (t[j] === ' ' || t[j] === ' ')) j--;
+      const p = j >= 0 ? t[j] : '';
+      if (/[0-9,\/\-~∼제의]/.test(p) || (p === '.' && j > 0 && /[0-9]/.test(t[j - 1]))) continue;
+      const n = +m[1];
+      if (!m[2] && n === want) { got.add(String(n)); want++; }
+      else if (m[2] && n === want - 1) got.add(n + '의' + m[2]);
+    }
+    return want > 2 ? got : null;
+  }
   // 장·절 제목 조각(#338, 2026-11-08 — 사내 설계 발췌 1-ⓑ): 법제처 응답의 장·절 제목 행이 다음 조의 번호를 달고 따로 조각이 된다(law_sync.law_articles가
   // 조문여부를 거르지 않음). 그 조각은 article_no에 괄호가 없고(「58조의2」 — 본문 조각은 「58조의2(제목)」) 내용이 「제N장 …」뿐이다.
   // 11-06 실DB: 조 8,600개 중 421개에 453조각(전부 이 술어로 잡힘, 본문 조각은 0), 그중 32개 조는 덧붙이기 2조각 칸에 본문이 0자 실렸다(전파법 58조의2 —
@@ -2254,15 +2277,19 @@
         // 통과(단항 조문을 「제1항」이라 부르는 관행). 실DB 현행 8,919조 중 스스로 제2항을 말하면서 ①이 없는 조문은 3개(§12-2) — 맞는 인용이 걸릴 일은 드물다.
         paraChecks.push({ doc: f.doc, lawDoc: f.lawDoc, key: key, n: ps.filter(function (n) { return n >= 2; })[0], paras: ps, items: its, gf: gf });
       }
-      if (its.length && /(^|\n)\s*\d+(의\d+)?\.\s/.test(text)) {
+      // 글 속 호 번호(#355) — 줄 첫머리에 없는 호를 찾을 때만 쓴다(줄 첫머리에 있으면 종전 그대로 통과)
+      let inl;
+      const inlineHas = function (it) { if (inl === undefined) inl = inlineItemLabels(text); return !!(inl && inl.has(it)); };
+      if (its.length && LINE_ITEM_RE.test(text)) {
         for (const it of its) {
-          if (!new RegExp('(^|\\n)\\s*' + it + '\\.\\s').test(text))
+          if (!new RegExp('(^|\\n)\\s*' + it + '\\.\\s').test(text) && !inlineHas(it))
             return Object.assign({ status: 'missing', reason: key + ' 제' + it + '호 원문 없음(조문 일부만 검색됨)', lawDoc: f.lawDoc, doc: f.doc, key: key, paras: ps, items: [it] }, gf);
         }
-      } else if (its.length) {
+      } else if (its.length && !its.every(inlineHas)) {
         // 호를 주장했는데 원문에 호 구조가 없다 — 청크 경계에서 줄바꿈이 사라지면
         // ('…으로 한다.1. 가입자선로운영비용…') 위 정규식이 불발해 호 검사가 통째로 생략됐다(실측 12.4%).
         // 검사를 못 한 것이지 맞다는 뜻이 아니므로 초록을 주지 않는다. (#169-보론5)
+        // #355: 줄바꿈 없이 이어진 호(inlineItemLabels)로 인용한 호를 모두 찾으면 통과 — 하나라도 못 찾으면 여기(종전 그대로)
         return Object.assign({ status: 'nocheck', reason: key + ' 제' + its.join('·') + '호 구조를 원문에서 찾지 못해 대조 불가',
                  lawDoc: f.lawDoc, doc: f.doc, key: key, paras: ps, items: its }, gf);
       }
@@ -2893,7 +2920,7 @@
         if (/[①-⑳]/.test(full)) continue;
         // 대표 조문의 추측 기록을 지우고 이 후보의 것으로(다중 원문이면 걸린 후보 하나만 남긴다 — 무엇이 걸렸는지 표시에 적으려고)
         Object.assign(r, { lawGuess: null, guessEvidence: null, guessHits: null, guessAmbig: null, guessLabel: null }, pc.gf, {
-          status: 'unclear', reason: pc.key + ' — 조문에 항 구분 없음(제' + pc.n + '항 표기)', nopara: { n: pc.n, items: /(^|\n)\s*\d+(의\d+)?\.\s/.test(full) },
+          status: 'unclear', reason: pc.key + ' — 조문에 항 구분 없음(제' + pc.n + '항 표기)', nopara: { n: pc.n, items: LINE_ITEM_RE.test(full) || !!inlineItemLabels(full) },   // 글 속 호(#355)도 호 구조로 본다
           lawDoc: pc.lawDoc, doc: pc.doc, key: pc.key, paras: pc.paras, items: pc.items, multi: null, multiWeakGuess: null });
         return;
       }
@@ -3191,6 +3218,7 @@
     OUTSIDE_MAX: OUTSIDE_MAX, MULTI_MAX: MULTI_MAX, MULTI_SRC_MAX: MULTI_SRC_MAX,
     // 18-2 재검토 보완(2026-10-16) — P-3″ 문서군 비교·P-2″ 산문 가림·다중 원문 물채우기(시험·우주 쌍 하네스가 직접 부른다)
     sameLawDoc: sameLawDoc, isProseWeak: isProseWeak, multiCaps: multiCaps,
+    inlineItemLabels: inlineItemLabels,   // 글 속 호 번호(#355) — 시험이 직접 부른다
     // 약칭 표(읽기 전용) — rag_core.js 집행 조문 칸(#337)의 법령명 판별 lawsNamedIn이 같은 열쇠를 쓴다(두 벌로 갈리지 않게)
     LAW_ALIASES: LAW_ALIASES,
   };
