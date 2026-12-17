@@ -1685,10 +1685,12 @@
     minAnswer: 200,        // 두 번째 답이 이보다 짧으면 초안(빈 답·오류 문구 막기)
     // 텔레그램(Edge 벽시계 ≈400초): 시작부터 edgeBudgetMs − edgeAnswerMinMs − edgeAfterMs 안에만 두 번째 답을 띄우고, 남은 시간 − edgeAfterMs가 지나면 기다리지 않고 초안으로
     edgeBudgetMs: 400000, edgeAnswerMinMs: 150000, edgeAfterMs: 90000,
-    // 2단계(#354, 2026-12-17 — 사내 advise_annex_fill.py 「2단계」·RP_ADVISE_FILL_V2와 같은 규칙). 셋 다 false면 위 1단계 그대로(지시문 바이트 같음)
+    // 2단계(#354, 2026-12-17 — 사내 advise_annex_fill.py 「2단계」·RP_ADVISE_FILL_V2와 같은 규칙). 셋 다 false면 위 1단계 그대로(지시문 바이트 같음 — #354-보론부터는 listed도 false여야 #352와 같다)
     articles: true,        // 못 찾았다고 적은 「법령명 제N조」도 KB 조문 하나로 풀어 싣고, 그 조문이 가리키는 별표가 하나면 그 별표도(한 걸음 더)
     keepDraft: true,       // 두 번째 답 가변부 끝(새로 실은 원문 뒤)에 처음 답을 「고쳐 쓸 원고」로 붙인다(annexFillKeepBlock — 고정부·가변부 앞쪽은 첫 호출과 바이트 같음)
     completePart: true,    // 두 번째 답을 이미 쓰기로 정했을 때만, 초안이 이름과 함께 적은 조문·별표 가운데 일부 조각만 실린 것을 전부(이것만으로 두 번째 답을 부르지 않는다)
+    listed: true,          // 못 찾음을 제목(「## 이번 검색 자료에 없는 조문」)에 적고 조문·별표는 그 아래 목록에 적은 것, 「… 제N조가 정합니다. 이 조문은 검색 자료에 없습니다」처럼
+                           // 다음 문장이 되짚은 것도 읽는다(#354-보론, 2026-12-17 — annexFillListed). 사외만 — 사내는 초안의 끝줄을 읽어 이 구멍이 없다
     maxArts: 6,            // 싣는 조문 수(못 찾은 조문 + 일부만 실린 조문)
     partScan: 12,          // 「일부만 실렸나」를 볼 초안의 이름 붙은 조문·별표 수(초안 순, 서로 다른 것 — 번호마다 DB 조회)
     partMax: 6,            // 일부만 실린 것을 마저 싣는 수
@@ -1739,7 +1741,65 @@
     }
     return out;
   }
-  // 초안에서 못 찾았다고 적은 문장 → [{ s, at, end, kind('neg'|'learn'), nos }] 적힌 순. 줄 단위, 줄 안은 「. 」(마침표 + 공백) 단위.
+  // 못 찾음 말과 조문·별표 번호가 한 문장에 있지 않은 두 꼴(#354-보론) → [{ s, at, end }] 적힌 순
+  //  ⓐ 제목·굵은 줄·쌍점으로 끝난 줄이 「검색 자료에 없는 …」이면 바로 아래 목록의 항목 줄들(빈 줄은 건너뛰고, 목록이 아닌 줄에서 끝. 제목이 목록 항목이면 더 들여 쓴 항목만)
+  //  ⓑ 「이 조문은 … 검색 자료에 없습니다」(스스로는 번호가 없는 문장)이면 같은 줄의 바로 앞 문장 — 그 문장에 조문·별표가 딱 하나일 때만
+  const ANNEX_FILL_LIST_HEAD_RE = /(?:(?:검색\s*자료|참조\s*자료|검색\s*결과|발췌)(?:에|에서)?(?:는|엔)?\s*(?:원문(?:이|을)?\s*)?|원문(?:이|을)?\s*)(?:없는|빠진|포함되지\s*않은|실리지\s*않은|찾지\s*못한|확인하지\s*못한|확인되지\s*않은|확인할\s*수\s*없는)/;
+  const ANNEX_FILL_ITEM_RE = /^(\s*)(?:[-*•·]\s+|\d+[.)]\s+|\|)/;
+  const ANNEX_FILL_REF_RE = /제\s?\d+\s?조|별표\s*(?:제\s*)?\d/;
+  const ANNEX_FILL_BACK_RE = /^\s*(?:[-*•·]\s+)?(?:\*\*)?(?:다만|단|그러나|하지만)?,?\s*(?:이|해당|위|그)\s*(?:조문|조항|별표|규정|기준|표)/;
+  //     목록의 항목은 서로 딴 법령이라 이름을 항목 안에서 찾는다 — 이름(또는 앞 항목의 법령에 붙는 「시행령·시행규칙·법·영」)이 붙은 첫 번호부터, 이름이 흐린 번호(「고시 제5조」) 앞까지.
+  //     이름 없는 항목(「별표 8의 …」)은 읽지 않는다(12-17: 이어받으면 앞 항목의 법령에 잘못 붙었다 — 「고시 제5조」 → 전파법 시행령 제5조)
+  function annexFillItemSpan(line) {
+    const CV = root.CiteVerify;
+    if (!CV) return null;
+    const re = /제\s?\d+\s?조(?:\s?의\s?\d+)?|별표\s*(?:제\s*)?\d+/g;
+    let from = -1, m;
+    while ((m = re.exec(line))) {
+      const info = CV.lawNameBefore(line.slice(0, m.index));
+      if (!info || info.weak) continue;                                  // 번호만 — 앞에 이름 붙은 번호가 있으면 그것을 이어받는다
+      if (info.candidates || info.subord || info.level) { if (from === -1) from = m.index; }
+      else if (from !== -1) return [from, m.index];
+    }
+    return from === -1 ? null : [from, line.length];
+  }
+  function annexFillListed(draft) {
+    if (!ANNEX_FILL_OPTS.listed) return [];
+    const lines = String(draft || '').split('\n'), at = [], out = [];
+    let off = 0;
+    lines.forEach(function (l) { at.push(off); off += l.length + 1; });
+    const isHead = function (l) { const s = l.trim(); return /^#{1,6}\s/.test(s) || /[:：]\**$/.test(s) || /^(?:[-*•·]\s+)?\*\*[^*]+\*\*$/.test(s); };
+    lines.forEach(function (l, i) {
+      if (isHead(l) && ANNEX_FILL_LIST_HEAD_RE.test(l)) {
+        const own = ANNEX_FILL_ITEM_RE.exec(l);
+        for (let j = i + 1; j < lines.length; j++) {
+          if (!lines[j].trim()) continue;
+          const it = ANNEX_FILL_ITEM_RE.exec(lines[j]);
+          if (!it || (own && it[1].length <= own[1].length)) break;
+          const sp = annexFillItemSpan(lines[j]);
+          if (sp) out.push({ s: lines[j].slice(sp[0], sp[1]), at: at[j] + sp[0], end: at[j] + sp[1] });
+        }
+      }
+      const parts = [], re = /[.。](?=\s)/g;
+      let start = 0, m;
+      while ((m = re.exec(l))) { parts.push([start, m.index + 1]); start = m.index + 1; }
+      if (start < l.length) parts.push([start, l.length]);
+      for (let k = 1; k < parts.length; k++) {
+        const s = l.slice(parts[k][0], parts[k][1]), p = l.slice(parts[k - 1][0], parts[k - 1][1]);
+        if (!ANNEX_FILL_BACK_RE.test(s) || ANNEX_FILL_REF_RE.test(s) || !ANNEX_FILL_NEG_RE.test(s)) continue;
+        const refs = annexFillTold(p).map(function (no) { return 'x' + no; });
+        (p.match(/제\s?\d+\s?조(?:\s?의\s?\d+)?/g) || []).forEach(function (x) { const y = x.replace(/\s/g, ''); if (refs.indexOf(y) === -1) refs.push(y); });
+        if (refs.length === 1) out.push({ s: p, at: at[i] + parts[k - 1][0], end: at[i] + parts[k - 1][1] });
+      }
+    });
+    return out;
+  }
+  // 문장 안에서 읽은 자리(spots)에 위 두 꼴을 더한다 — 이미 읽은 자리와 겹치면 빼고, 적힌 순으로
+  function annexFillWithListed(draft, spots, make) {
+    const more = annexFillListed(draft).filter(function (x) { return !spots.some(function (q) { return q.at < x.end && x.at < q.end; }); }).map(make).filter(Boolean);
+    return more.length ? spots.concat(more).sort(function (a, b) { return a.at - b.at; }) : spots;
+  }
+  // 초안에서 못 찾았다고 적은 문장 → [{ s, at, end, kind('neg'|'learn'), nos }] 적힌 순. 줄 단위, 줄 안은 「. 」(마침표 + 공백) 단위. 제목 아래 목록·되짚은 문장은 annexFillListed.
   function annexFillSpots(draft) {
     const a = String(draft || ''), out = [];
     let off = 0;
@@ -1759,7 +1819,7 @@
       });
       off += line.length + 1;
     });
-    return out;
+    return annexFillWithListed(draft, out, function (x) { const nos = annexFillTold(x.s); return nos.length ? { s: x.s, at: x.at, end: x.end, kind: 'neg', nos: nos } : null; });
   }
   // 그 문장들의 번호(적힌 순·겹침 없음, maxNos개까지)
   function annexFillNos(spots) {
@@ -2141,7 +2201,7 @@
       });
       off += line.length + 1;
     });
-    return out;
+    return annexFillWithListed(draft, out, function (x) { return /제\s?\d+\s?조/.test(x.s) ? { at: x.at, end: x.end, kind: 'neg' } : null; });
   }
   // 글 속 법령 이름이 붙은 조문·별표 언급 → [{ kind('art'|'annex'), key|no, info, ctx, pos, je }] 등장 순 — 이름 규칙은 namedArticleRefs·namedAnnexRefs와 같다
   // (이어받을 법령은 조·별표 언급 모두가 세운다 — namedAnnexRefs와 같음). 사내 mentions와 같은 함수.
