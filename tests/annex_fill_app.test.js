@@ -68,6 +68,7 @@ async function run(draft, second, opts) {
     verifyCitationsRemote: async () => null, lastWebSources: [], WEB_SRC_PREFIX: '[웹] ',
     fetchAnnexNoRows: async (no) => (no === '3' ? ann.map((r) => ({ doc_name: DEC, article_no: r.article_no })) : []),
     fetchAnnexRows: async (d, no) => (d === DEC && no === '3' ? ann.slice() : []),
+    fetchArticleKeyRows: opts.keyRows || (async () => []), fetchArticleChunks: opts.artRows || (async () => []),   // 조문 채우기·마저 싣기(#354)
     console: { warn: () => {}, log: () => {} }, performance: performance,
     claudeFetch: async (o) => {
       reqs.push({ site: o.site, body: JSON.parse(o.body) });
@@ -103,7 +104,7 @@ function eq(msg, got, want) {
   eq('바꿈 — 모델·노력·한도·도구·대화 같음', ['model', 'output_config', 'max_tokens', 'stream', 'tools', 'messages'].map((k) => JSON.stringify(b2[k]) === JSON.stringify(b1[k])), [true, true, true, true, true, true]);
   eq('바꿈 — 대조 조각 id 맨 뒤에 별표 조각', r.ctx.lastAdvChunkIds, [501, 601, 602]);
   eq('바꿈 — 별표 대조 목록·배지', [r.ctx.lastAnnexSources, r.ctx.lastRagSources], [['가상통신법 시행령 별표 3'], [DEC, '[별표] 가상통신법 시행령 별표 3']]);
-  eq('바꿈 — 처음 답 보관(화면 접기용)', r.ctx.window._advAnnexFill, { draft: DRAFT, labels: ['가상통신법 시행령 별표 3'] });
+  eq('바꿈 — 처음 답 보관(화면 접기용)', r.ctx.window._advAnnexFill, { draft: DRAFT, labels: ['가상통신법 시행령 별표 3'], kind: '별표' });
   eq('바꿈 — 기록 행', r.meta && [r.meta.outcome, r.meta.items, r.meta.draftChars, r.meta.ansChars, typeof r.meta.ms2], ['swap', ['가상통신법 시행령|별표 3'], DRAFT.length, FINAL.length, 'number']);
   eq('바꿈 — 화면: 진행 줄이 나왔다가 대화 기록엔 마지막 답', [r.deltas.some((d) => d.indexOf('⏳ 못 찾은 별표(가상통신법 시행령 별표 3)를 넣어 답을 다시 쓰는 중…') !== -1),
     r.ctx.chatHistory[r.ctx.chatHistory.length - 1].content], [true, FINAL]);
@@ -131,6 +132,34 @@ function eq(msg, got, want) {
   // ④ 조각 id 상한
   const cap = await run(sse(DRAFT), sse(FINAL), { idsMax: 2 });
   eq('조각 id가 상한을 넘으면 넘친 수를 기록', cap.meta.ids_cut, 1);
+
+  // ④-2 2단계(#354) — 원고·조문 채우기·끄기
+  eq('2단계 — 별표뿐: 가변부 끝은 처음 답 원고', [b2.system[1].text.endsWith(RC.annexFillKeepBlock(DRAFT)), b2.system[1].text.indexOf(RC.ANNEX_FILL_KEEP_HEAD) > b2.system[1].text.indexOf(ann[1].content)], [true, true]);
+  eq('2단계 — 기록 행 v2·잃은 것 세기', [r.meta.v2, Array.isArray(r.meta.loss && r.meta.loss.num), JSON.stringify(r.meta.loss).indexOf('신고') === -1], [true, true, true]);
+  const art15 = [{ id: 701, doc_name: DEC, article_no: '15조(종사범위)', content: '제15조(종사범위) 신고 서류는 별표 3과 같다.', chunk_index: 3 },
+    { id: 702, doc_name: DEC, article_no: '15조(종사범위)', content: '② 장관이 따로 정하는 시설은 그러하지 아니하다.', chunk_index: 4 }];
+  const DRAFT_ART = '종사 범위는 가상통신법 시행령 제15조가 정합니다. 그 제15조 원문은 이번 검색 자료에 없어 확인하지 못했습니다.';
+  const ra = await run(sse(DRAFT_ART), sse(FINAL), { keyRows: async (k) => (k === '15조' ? art15.map((x) => ({ doc_name: x.doc_name, article_no: x.article_no })) : []),
+    artRows: async (d, k) => (d === DEC && k === '15조' ? art15.slice() : []) });
+  const a1 = ra.reqs[0].body, a2 = ra.reqs[1] && ra.reqs[1].body;
+  eq('조문 — 호출 둘·답은 두 번째', [ra.reqs.length, ra.answer], [2, FINAL]);
+  eq('조문 — 고정부 같음·가변부 = 첫 가변부 + 조문·별표 구역 + 원고', [JSON.stringify(a2.system[0]) === JSON.stringify(a1.system[0]), a2.system[1].text.indexOf(a1.system[1].text) === 0,
+    a2.system[1].text.slice(a1.system[1].text.length).indexOf(RC.ANNEX_FILL_ART_HEAD) === 0, a2.system[1].text.endsWith(RC.annexFillKeepBlock(DRAFT_ART))], [true, true, true, true]);
+  eq('조문 — 조문 두 조각·가리킨 별표 실림', [art15[0].content, art15[1].content, ann[1].content].every((c) => a2.system[1].text.indexOf(c) !== -1), true);
+  eq('조문 — 대조 조각 id·별표 목록·출처(조문 문서는 한 번)', [ra.ctx.lastAdvChunkIds, ra.ctx.lastAnnexSources, ra.ctx.lastRagSources],
+    [[501, 701, 702, 601, 602], ['가상통신법 시행령 별표 3'], [DEC, '[별표] 가상통신법 시행령 별표 3']]);
+  eq('조문 — 화면 접기 이름·종류', ra.ctx.window._advAnnexFill, { draft: DRAFT_ART, labels: ['가상통신법 시행령 제15조', '가상통신법 시행령 별표 3'], kind: '조문·별표' });
+  eq('조문 — 진행 줄', ra.deltas.some((d) => d.indexOf('⏳ 못 찾은 조문·별표(가상통신법 시행령 제15조, 가상통신법 시행령 별표 3)를 넣어 답을 다시 쓰는 중…') !== -1), true);
+  eq('조문 — 기록 행', [ra.meta.outcome, ra.meta.items, ra.meta.follow, ra.meta.arts], ['swap', ['가상통신법 시행령|제15조', '가상통신법 시행령|별표 3'], ['가상통신법 시행령|별표 3'], [{ key: '15조' }]]);
+  Object.assign(RC.ANNEX_FILL_OPTS, { articles: false, keepDraft: false, completePart: false });
+  const o1 = await run(sse(DRAFT), sse(FINAL));
+  const oa = await run(sse(DRAFT_ART), sse(FINAL), { keyRows: async () => art15.map((x) => ({ doc_name: x.doc_name, article_no: x.article_no })), artRows: async () => art15.slice() });
+  Object.assign(RC.ANNEX_FILL_OPTS, { articles: true, keepDraft: true, completePart: true });
+  eq('끄기 — 가변부 = 첫 가변부 + 별표 구역(1단계 바이트)', o1.reqs[1].body.system[1].text, o1.reqs[0].body.system[1].text + RC.annexFillBlock(RC.annexFillFit([{ no: '3', pick: '가상통신법 시행령', doc: DEC,
+    rows: ann.map((x) => Object.assign({ doc_name: DEC }, x)), state: null, how: 'name' }], 0).items));
+  eq('끄기 — 조문 안 읽음(호출 1회)·접기 종류 별표', [oa.reqs.length, o1.ctx.window._advAnnexFill.kind, o1.meta.v2], [1, '별표', undefined]);
+  const SEND0 = extract(APP, 'async function sendChat() {', '\n}\n');
+  eq('접힘 머리 종류 낱말은 sendChat 안(afKind)', SEND0.indexOf("const afKind = window._advAnnexFill.kind || '별표';") > 0, true);
 
   // ⑤ 「처음 쓴 답 보기」를 그리는 자리 — 답을 그리는 sendChat 안, 인용 대조 요약 다음(2026-12-17: 커밋 묶음을 줄 번호로 고르다 다른 함수의 return 뒤에 들어간 적이 있다)
   const SEND = extract(APP, 'async function sendChat() {', '\n}\n');

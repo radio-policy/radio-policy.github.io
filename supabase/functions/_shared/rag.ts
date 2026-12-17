@@ -1797,13 +1797,14 @@ export async function buildAdvisoryContext(sb: SupabaseClient, question: string)
 // 초안이 잘렸거나 두 번째 답이 실패·잘림·짧은 답이면 초안 그대로(fail-open). search_meta 행 fn 'annex_fill'(결과 outcome), api_usage 라벨 'rag.ts:annexFill'.
 type SonnetResult = Awaited<ReturnType<typeof callSonnet>>;
 async function annexFillTelegram(sb: SupabaseClient, apiKey: string, system: SystemBlock[], question: string, draft: SonnetResult, loaded: Chunk[], meta: SearchMeta, t0: number):
-  Promise<{ sonnet: SonnetResult; chunks: Chunk[]; labels: string[]; ids: number[] }> {
-  const same = { sonnet: draft, chunks: [] as Chunk[], labels: [] as string[], ids: [] as number[] };
+  Promise<{ sonnet: SonnetResult; chunks: Chunk[]; labels: string[]; ids: number[]; artDocs: string[] }> {
+  const same = { sonnet: draft, chunks: [] as Chunk[], labels: [] as string[], ids: [] as number[], artDocs: [] as string[] };
   const AF = RagCore.ANNEX_FILL_OPTS;
   if (!AF || !AF.on || draft.cut || draft.stopReason === 'max_tokens' || !draft.sawStop || !draft.text.trim()) return same;
   try {
     const fill = await RagCore.fetchAnnexFill(draft.text, { loaded, prompt: system.map((b) => b.text).join('') },
-      { noRows: (no: string) => fetchAnnexNoRows(sb, no), rows: (d: string, no: string) => fetchAnnexRows(sb, d, no) });
+      { noRows: (no: string) => fetchAnnexNoRows(sb, no), rows: (d: string, no: string) => fetchAnnexRows(sb, d, no),
+        keyRows: (k: string) => fetchArticleKeyRows(sb, k), artRows: (d: string, k: string) => fetchArticleChunks(sb, d, k) });   // 조문 채우기·마저 싣기(#354, 2단계)
     if (fill.meta) meta.push(fill.meta);
     if (!fill.items.length) return same;
     const elapsed = Date.now() - t0;
@@ -1811,7 +1812,7 @@ async function annexFillTelegram(sb: SupabaseClient, apiKey: string, system: Sys
     let s2: SonnetResult | null = null;
     const ft0 = Date.now();
     if (elapsed <= AF.edgeBudgetMs - AF.edgeAnswerMinMs - AF.edgeAfterMs) {
-      const sys2: SystemBlock[] = system.slice(0, -1).concat([{ type: 'text', text: system[system.length - 1].text + fill.text }]);   // 고정부(캐시) 그대로, 가변부 끝에 별표 구역
+      const sys2: SystemBlock[] = system.slice(0, -1).concat([{ type: 'text', text: system[system.length - 1].text + fill.text + (fill.keep || '') }]);   // 고정부(캐시) 그대로, 가변부 끝에 별표 구역 + 처음 답 원고(#354 keepDraft — 끄면 '')
       let late = false;
       const p2 = callSonnet(apiKey, sys2, question);
       // 기다리지 않고 넘긴 뒤에 끝나도 비용은 남긴다(Edge가 살아 있는 동안만)
@@ -1834,8 +1835,9 @@ async function annexFillTelegram(sb: SupabaseClient, apiKey: string, system: Sys
     fill.meta.draftChars = draft.text.length;
     if (out !== 'swap' || !s2) return same;
     fill.meta.ansChars = s2.text.length;
-    console.log(`[별표 채우기] ${fill.labels.join(', ')} — 다시 쓴 답으로 바꿈(${Math.round(fill.meta.ms2 / 1000)}초)`);
-    return { sonnet: s2, chunks: fill.chunks as Chunk[], labels: fill.labels, ids: fill.ids };
+    if (fill.meta.v2) fill.meta.loss = RagCore.annexFillLoss(draft.text, s2.text);   // 처음 답의 숫자·조문 가운데 새 답에 없는 수(#354 — 건수만)
+    console.log(`[${fill.kind || '별표'} 채우기] ${(fill.shown || fill.labels).join(', ')} — 다시 쓴 답으로 바꿈(${Math.round(fill.meta.ms2 / 1000)}초)`);
+    return { sonnet: s2, chunks: fill.chunks as Chunk[], labels: fill.labels, ids: fill.ids, artDocs: fill.artDocs || [] };
   } catch (e) { console.warn('[별표 채우기] 실패(초안 그대로):', e); return same; }
 }
 
@@ -1928,6 +1930,7 @@ export async function answerAdvisory(sb: SupabaseClient, systemPrompt: string, q
   const sources: string[] = [];
   for (const h of (extra2 as unknown as Chunk[]).concat(branch2)) if (h.doc_name && !sources.includes(h.doc_name)) sources.push(h.doc_name);   // 갈래 칸(#339)은 정밀검색 뒤
   for (const s of annex.sources.concat(addOns.annexSources || [], scout.annexSources || [], fill.labels)) { const t = '[별표] ' + s; if (!sources.includes(t)) sources.push(t); }   // 덧붙인 조문의 별표(#283-보론2)·정찰 별표(#339)·채운 별표(2026-12-16)도
+  for (const d of fill.artDocs) if (!sources.includes(d)) sources.push(d);   // 채운 조문의 문서(#354)
   for (const c of chunks2) if (c.doc_name && !sources.includes(c.doc_name)) sources.push(c.doc_name);
   for (const c of spill2.concat(addOns.chunks, scout.chunks)) if (c.doc_name && !sources.includes(c.doc_name)) sources.push(c.doc_name);   // 덧붙인 조문(#283)·정찰로 보탠 조문(#339)
   for (const c of pendingNew.chunks) if (c.doc_name && !sources.includes(c.doc_name)) sources.push(c.doc_name);   // 시행 전 제정 법령(#311)

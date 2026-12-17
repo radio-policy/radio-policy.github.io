@@ -3712,15 +3712,16 @@ async function callClaude(userText, onDelta, onStage) {
         loaded: (ctx.lawExtra || []).concat(ctx.ragChunks || [], ctx.spillChunks || [], (ctx.addOns && ctx.addOns.chunks) || [], ctx.branch || [],
           (ctx.scout && ctx.scout.chunks) || [], (ctx.pendingNew && ctx.pendingNew.chunks) || []),
         prompt: systemStable + systemVariable
-      }, { noRows: fetchAnnexNoRows, rows: function(d, no) { return fetchAnnexRows(d, no); } });
+      }, { noRows: fetchAnnexNoRows, rows: function(d, no) { return fetchAnnexRows(d, no); },
+           keyRows: fetchArticleKeyRows, artRows: fetchArticleChunks });   // 조문 채우기·마저 싣기(#354, 2단계)
       if (fill.meta && lastAdvSearchMeta) lastAdvSearchMeta.push(fill.meta);
       if (fill.items.length) {
         var draftText = aiText, fillT0 = performance.now(), fillOut = 'fail';
-        var fillBanner = '\n\n' + RagCore.annexFillBanner(fill.labels);
+        var fillBanner = '\n\n' + RagCore.annexFillBanner(fill.shown || fill.labels, fill.kind);   // 「못 찾은 조문·별표(…)」(#354 — 별표뿐이면 종전 글귀)
         if (typeof onDelta === 'function') onDelta(draftText + fillBanner);
         try {
           var res2 = await claudeFetch({ method: 'POST', site: 'advisory_fill', body: JSON.stringify(Object.assign({}, advReq, {
-            system: [systemWithRag[0], { type: 'text', text: systemVariable + fill.text }]   // 고정부(캐시) 그대로, 가변부 끝에 별표 구역
+            system: [systemWithRag[0], { type: 'text', text: systemVariable + fill.text + (fill.keep || '') }]   // 고정부(캐시) 그대로, 가변부 끝에 별표 구역 + 처음 답 원고(#354 keepDraft — 끄면 '')
           })) });
           if (!res2.ok) fillOut = 'fail:' + res2.status;
           else {
@@ -3746,8 +3747,10 @@ async function callClaude(userText, onDelta, onStage) {
                 if (lastAnnexSources.indexOf(s) === -1) lastAnnexSources.push(s);
                 if (lastRagSources.indexOf(ANNEX_SRC_PREFIX + s) === -1) lastRagSources.push(ANNEX_SRC_PREFIX + s);
               });
+              (fill.artDocs || []).forEach(function(d) { if (lastRagSources.indexOf(d) === -1) lastRagSources.push(d); });   // 채운 조문의 문서(#354)
               if (lastAdvChunkIds.length > VERIFY_IDS_MAX) fill.meta.ids_cut = lastAdvChunkIds.length - VERIFY_IDS_MAX;
-              window._advAnnexFill = { draft: draftText, labels: fill.labels.slice() };
+              if (fill.meta.v2) fill.meta.loss = RagCore.annexFillLoss(draftText, aiText);   // 처음 답의 숫자·조문 가운데 새 답에 없는 수(#354 — 건수만)
+              window._advAnnexFill = { draft: draftText, labels: (fill.shown || fill.labels).slice(), kind: fill.kind || '별표' };
             }
           }
         } catch(e2) { fillOut = 'fail'; console.warn('별표 채우기 두 번째 답 실패(초안 그대로):', e2); }
@@ -4586,8 +4589,9 @@ async function sendChat() {
     if (window._advAnnexFill && window._advAnnexFill.draft) {
       const afDiv = document.createElement('details');
       afDiv.className = 'rag-sources';
-      afDiv.innerHTML = '<summary style="cursor:pointer"><i class="ti ti-table"></i>처음 답이 찾지 못한 별표(' + chEsc(window._advAnnexFill.labels.join(', ')) +
-        ')를 넣어 다시 쓴 답입니다 — 처음 쓴 답 보기</summary>' +
+      const afKind = window._advAnnexFill.kind || '별표';   // 조문·별표·조문·별표(#354)
+      afDiv.innerHTML = '<summary style="cursor:pointer"><i class="ti ti-table"></i>처음 답이 찾지 못한 ' + afKind + '(' + chEsc(window._advAnnexFill.labels.join(', ')) +
+        ')' + (afKind === '조문' ? '을' : '를') + ' 넣어 다시 쓴 답입니다 — 처음 쓴 답 보기</summary>' +
         '<div style="margin-top:6px;padding:6px 10px;border-left:3px solid var(--border, #ccc);opacity:.85;font-size:12px">' + renderMd(window._advAnnexFill.draft) + '</div>';
       msgEl.appendChild(afDiv);
     }

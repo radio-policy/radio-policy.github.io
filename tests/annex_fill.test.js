@@ -48,6 +48,7 @@ function res(draft, loaded) {
   return RC.annexFillResolve(draft, spots, rowsByNo(RC.annexFillNos(spots)), loaded || []);
 }
 const brief = (rs) => rs.map((r) => [r.no, r.how, r.pick, r.why]);
+const nm2 = (r) => r.items.map((x) => x.no);
 
 // ── 못 찾음 문장 ──
 eq('못 찾음 말 없는 별표 문장은 안 읽음', RC.annexFillSpots('금액은 별표 3과 같습니다. 자세한 것은 별표 4를 보세요.'), []);
@@ -149,6 +150,119 @@ eq('진행 줄 — 둘까지 + 외 N', RC.annexFillBanner(['가 별표 1', '나 
   const off = await RC.fetchAnnexFill(draft, { loaded: [act10], prompt: '' }, fns);
   eq('끄면 → 빈 결과·조회 0', [off.items.length, off.meta, calls.noRows], [0, null, 0]);
   RC.ANNEX_FILL_OPTS.on = true;
+
+  // ── 2단계(#354, 2026-12-17) — 조문 채우기·별표 한 걸음 더·일부만 실린 것 마저 싣기·처음 답 지키기(사내 test_annex_fill.py ⑤와 같은 자료·같은 사례) ──
+  const ART = {};   // doc|key → 조각
+  const A2 = (doc, art, content, idx) => { const c = C(doc, art, content, idx); const k = doc + '|' + art.split('(')[0]; (ART[k] = ART[k] || []).push(c); return c; };
+  const d15a = A2(DEC, '15조(종사범위)', '제15조(종사범위) 무선통신사의 종사범위는 별표 4와 같다.', 3);
+  const d15b = A2(DEC, '15조(종사범위)', '② 제1항에도 불구하고 장관이 따로 정하는 시설은 그러하지 아니하다.', 4);
+  A2(DEC, '17조(배치)', '제17조(배치) 배치 기준은 별표 2 및 별표 4에 따른다.', 5);
+  A2(DEC, '18조(제목만)', '제18조(제목만) 이 조는 별표를 가리키지 않는다.', 6);
+  const a71 = A2(ACT, '71조(벌칙)', '제71조(벌칙) 신고하지 아니한 자는 100만원 이하의 과태료에 처한다.', 6);
+  A2(OTH, '15조(다른 종사범위)', '제15조(다른 종사범위) 다른 시행령의 조문이다.', 2);
+  [act10, act11, act12, act13, dec3, oth1, gosi5].forEach((c) => { const k = c.doc_name + '|' + c.article_no.split('(')[0]; (ART[k] = ART[k] || []).push(c); });
+  for (let n = 1; n <= 11; n++) if (!ART[DEC + '|' + n + '조']) A2(DEC, n + '조(채움)', '제' + n + '조(채움) 지어낸 조문 ' + n + '.', 20 + n);
+  const c2 = { noRows: 0, rows: 0, keyRows: 0, artRows: 0 };
+  const fns2 = {
+    noRows: (no) => { c2.noRows++; return Promise.resolve(noRowsOf(no)); },
+    rows: (d, no) => { c2.rows++; return Promise.resolve((ANNEX[d + '|' + no] || []).slice().reverse()); },
+    keyRows: (k) => { c2.keyRows++; const o = []; Object.keys(ART).forEach((x) => { const i = x.lastIndexOf('|'); if (x.slice(i + 1) === k) ART[x].forEach((r) => o.push({ doc_name: r.doc_name, article_no: r.article_no })); }); return Promise.resolve(o); },
+    artRows: (d, k) => { c2.artRows++; return Promise.resolve((ART[d + '|' + k] || []).slice().reverse()); },
+  };
+  const T2 = '**찾지 못한 항목**: ';
+  const fill2 = (draft, prompt, loaded) => RC.fetchAnnexFill(draft, { loaded: loaded || [], prompt: prompt || '' }, fns2);
+  const nm = (r) => r.items.map((x) => (x.kind === 'art' ? x.fam + '|제' + x.key : x.fam + '|별표 ' + x.no) + ':' + x.src);
+  const arts2 = (r) => r.meta ? r.meta.arts.map((a) => [a.key, a.why || null]) : null;
+
+  eq('2단계 기본값 — articles·keepDraft·completePart 켬', [RC.ANNEX_FILL_OPTS.articles, RC.ANNEX_FILL_OPTS.keepDraft, RC.ANNEX_FILL_OPTS.completePart, RC.ANNEX_FILL_OPTS.maxArts], [true, true, true, 6]);
+  eq('조문 문장 — 못 찾음 말·꼬리표·요약 문서 꼬리표가 같은 문장에 있을 때만', ['제15조 원문은 검색 자료에 없다.', '제15조에 따른다 [학습 데이터 기반].',
+    '제15조가 정한다 [요약 문서 기반 — 원문 확인 권장: 가상통신법 시행령 제15조].', '제15조에 따른다. 별표 3은 검색 자료에 없다.', '제15조에 따른다.'].map((t) => RC.annexFillArtSpots(t).map((q) => q.kind)),
+    [['neg'], ['learn'], ['summ'], [], []]);
+  eq('언급 — 이름·이어받기·별표도 이어받을 법령을 세움', RC.annexFillMentions('가상통신법 시행령 별표 3과 제15조제2항, 가상전파법 시행령 제15조, 15조').map((x) => [x.kind, x.key || x.no, x.je === undefined ? null : x.je]),
+    [['annex', '3', null], ['art', '15조', true], ['art', '15조', true]]);
+
+  let v = await fill2(T2 + '가상통신법 시행령 제15조 원문은 이번 검색 자료에 없습니다.');
+  eq('조문 하나 + 한 걸음 더(조문이 가리키는 별표가 하나)', nm(v), ['가상통신법 시행령|제15조:told', '가상통신법 시행령|별표 4:follow']);
+  eq('조문 — 걸린 이름·종류·별표 목록·조문 문서', [v.shown, v.kind, v.labels, v.artDocs], [['가상통신법 시행령 제15조', '가상통신법 시행령 별표 4'], '조문·별표', ['가상통신법 시행령 별표 4'], [DEC]]);
+  eq('조문 — 구역 글(조문 머리·조각 문서 순)', v.text, RC.ANNEX_FILL_ART_HEAD + '[' + DEC + ' 15조(종사범위)]\n' + d15a.content + '\n' + d15b.content +
+    '\n\n---\n\n[' + DEC + ' 별표 4(운영 기준(제4조 관련))]\n' + ANNEX[DEC + '|4'][0].content);
+  eq('조문 — 원고(처음 답 지키기)', v.keep, RC.ANNEX_FILL_KEEP_HEAD + (T2 + '가상통신법 시행령 제15조 원문은 이번 검색 자료에 없습니다.') + RC.ANNEX_FILL_KEEP_TAIL);
+  eq('조문 — 기록 행(조문 풀이·가리킨 별표·v2)', [v.meta.v2, arts2(v), v.meta.items, v.meta.follow, v.meta.chars === v.text.length, v.meta.outcome, v.meta.rows],
+    [true, [['15조', null]], ['가상통신법 시행령|제15조', '가상통신법 시행령|별표 4'], ['가상통신법 시행령|별표 4'], true, null, 2]);
+  eq('조문 — 인용 대조 조각(조문 하나 = 조각 하나)', v.chunks.map((c) => [c.id, c.doc_name, c.article_no]), [[d15a.id, DEC, '15조(종사범위)'], [ANNEX[DEC + '|4'][0].id, DEC, '별표 4(운영 기준(제4조 관련))']]);
+  eq('한 걸음 더 — 별표 둘을 가리키면 안 따라감', nm(await fill2(T2 + '가상통신법 시행령 제17조 원문은 검색 자료에 없다.')), ['가상통신법 시행령|제17조:told']);
+  eq('한 걸음 더 — 별표를 안 가리키면 조문만', nm(await fill2(T2 + '가상통신법 시행령 제18조 원문은 검색 자료에 없다.')), ['가상통신법 시행령|제18조:told']);
+  eq('한 걸음 더 — 가리킨 별표가 이미 다 실렸으면 안 실음', nm(await fill2(T2 + '가상통신법 시행령 제15조 원문은 검색 자료에 없다.', ANNEX[DEC + '|4'][0].content)), ['가상통신법 시행령|제15조:told']);
+  eq('한 걸음 더 — 못 찾은 별표와 겹치면 한 번(못 찾은 쪽)', nm(await fill2(T2 + '가상통신법 시행령 제15조와 별표 4 원문은 검색 자료에 없다.')), ['가상통신법 시행령|제15조:told', '가상통신법 시행령|별표 4:told']);
+  eq('풀기 — 이어받기(번호만)', arts2(await fill2(T2 + '가상통신법 시행령 별표 3, 제17조 원문은 검색 자료에 없다.')), [['17조', null]]);
+  eq('풀기 — 이름 없음(읽지 않음·기록 없음)·앞 법령 없는 「시행령」·KB에 없음', [arts2(await fill2(T2 + '제15조 원문은 검색 자료에 없다.')), arts2(await fill2(T2 + '시행령 제15조 원문은 검색 자료에 없다.')),
+    arts2(await fill2(T2 + '가상통신법 시행령 제99조 원문은 검색 자료에 없다.'))], [null, [['15조', 'noctx']], [['99조', 'kb']]]);
+  eq('풀기 — 다른 법령의 같은 번호는 그 이름으로', nm(await fill2(T2 + '가상전파법 시행령 제15조 원문은 검색 자료에 없다.')), ['가상전파법 시행령|제15조:told']);
+  eq('풀기 — 같은 조를 두 번 적으면 한 번', arts2(await fill2(T2 + '가상통신법 시행령 제15조, 가상통신법 시행령 제15조제2항 원문은 검색 자료에 없다.')), [['15조', null]]);
+  const v71 = await fill2(T2 + '가상통신법 제71조 위반 시 제재 기준은 검색 자료에 없다.', a71.content);
+  eq('「제71조 위반 시 제재」 꼴 — 실린 조를 들어 다른 것을 물으면 빠짐(full)·두 번째 답 없음', [arts2(v71), v71.items.length, v71.keep, v71.meta.outcome], [[['71조', 'full']], 0, '', 'draft:none']);
+  eq('「제71조 위반 시 제재」 꼴 — 못 찾음 말이 없으면 읽지 않음(조회 0)', [(await fill2('가상통신법 제71조 위반 시 제재는 과태료입니다.')).meta, c2.keyRows > 0], [null, true]);
+  const vp = await fill2(T2 + '가상통신법 시행령 제15조 원문은 검색 자료에 없다.', 'x ' + d15a.content);
+  eq('일부만 실린 조문은 전부 + 메모', [vp.items[0].state, vp.items[0].rows.length, vp.text.indexOf(RC.ANNEX_FILL_ART_PART_NOTE) > 0, vp.meta.items[0]], ['part', 2, true, '가상통신법 시행령|제15조(일부만 실렸던 것)']);
+  eq('조문 수 상한(maxArts)', (await fill2(T2 + [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11].map((n) => '가상통신법 시행령 제' + n + '조').join(', ') + ' 원문은 검색 자료에 없다.')).meta.arts.length, RC.ANNEX_FILL_OPTS.maxArts);
+
+  // 마저 싣기 — 두 번째 답을 이미 쓰기로 정했을 때만
+  const dp = '종사 범위는 가상통신법 시행령 제15조가 정한다.\n\n' + T2 + '가상통신법 시행령 별표 3 원문은 검색 자료에 없다.';
+  v = await fill2(dp, 'x ' + d15a.content);
+  eq('마저 — 일부만 실린 조문을 맨 뒤에(진행 줄·종류에는 안 셈)', [nm(v), v.shown, v.kind, v.labels, v.meta.part, v.meta.partChars > 0],
+    [['가상통신법 시행령|별표 3:told', '가상통신법 시행령|제15조:part'], ['가상통신법 시행령 별표 3'], '별표', ['가상통신법 시행령 별표 3'], ['가상통신법 시행령|제15조 ' + v.items[1].text.length + '자'], true]);
+  eq('마저 — 기록 행 items에는 마저 싣기가 없음', v.meta.items, ['가상통신법 시행령|별표 3']);
+  const solo = await fill2('종사 범위는 가상통신법 시행령 제15조가 정한다. 운영 기준은 가상통신법 시행령 별표 3에 있다.', 'x ' + d15a.content + ' ' + ANNEX[DEC + '|3'][0].content);
+  eq('마저 — 그것만으로는 두 번째 답 없음(못 찾음 말 없음 → 기록 없음)', [solo.items.length, solo.meta, solo.keep], [0, null, '']);
+  const solo2 = await fill2('종사 범위는 가상통신법 시행령 제15조가 정한다.\n\n' + T2 + '가상통신법 시행령 별표 99 원문은 검색 자료에 없다.', 'x ' + d15a.content);
+  eq('마저 — 못 찾은 것이 안 풀리면 마저도 없음', [solo2.items.length, solo2.meta.outcome, solo2.keep], [0, 'draft:none', '']);
+  eq('마저 — 안 실린 것·다 실린 것은 안 실음', [nm(await fill2(dp)), nm(await fill2(dp, d15a.content + d15b.content))],
+    [['가상통신법 시행령|별표 3:told'], ['가상통신법 시행령|별표 3:told']]);
+  const dpa = '시설 기준은 가상통신법 시행령 별표 3에 있다.\n\n' + T2 + '가상통신법 시행령 제18조 원문은 검색 자료에 없다.';
+  eq('마저 — 일부만 실린 별표', nm(await fill2(dpa, 'x ' + ANNEX[DEC + '|3'][1].content)), ['가상통신법 시행령|제18조:told', '가상통신법 시행령|별표 3:part']);
+  const dpn = '가상전파법 시행령 제1조가 정한다. 그 표는 별표 3에 있다.\n\n' + T2 + '가상통신법 시행령 제18조 원문은 검색 자료에 없다.';
+  eq('마저 — 번호만 적힌 것은 이어받은 법령 자신이 그 번호를 가질 때만(가상전파법 시행령엔 별표 3 없음)', nm(await fill2(dpn, 'x ' + ANNEX[DEC + '|3'][1].content)), ['가상통신법 시행령|제18조:told']);
+  const keep0 = RC.ANNEX_FILL_OPTS.maxChars;
+  const told1 = await fill2(dp, 'x ' + d15a.content);
+  RC.ANNEX_FILL_OPTS.maxChars = RC.annexFillBlock2([told1.items[0]]).length + 5;
+  const tight = await fill2(dp, 'x ' + d15a.content);
+  eq('상한 — 자리가 모자라면 마저 싣기부터 빠짐', [nm(tight), tight.meta.drop.map((x) => x.slice(0, x.lastIndexOf(' ')))], [['가상통신법 시행령|별표 3:told'], ['가상통신법 시행령|제15조']]);
+  const one18 = await fill2(T2 + '가상통신법 시행령 제18조 원문은 검색 자료에 없다.');
+  RC.ANNEX_FILL_OPTS.maxChars = one18.text.length + 5;
+  const pd = await fill2('종사 범위는 가상통신법 시행령 제15조가 정한다.' + T2 + '가상통신법 시행령 제18조, 가상통신법 시행령 제15조 원문은 검색 자료에 없다.', 'x ' + d15a.content);
+  eq('상한 — 못 찾은 것이 자리에 걸려 빠지면 마저 싣기에서 다시 보지 않음(빠진 목록에 한 번)', [nm(pd), pd.meta.drop.map((x) => x.slice(0, x.lastIndexOf(' ')))],
+    [['가상통신법 시행령|제18조:told'], ['가상통신법 시행령|제15조']]);
+  RC.ANNEX_FILL_OPTS.maxChars = keep0;
+
+  // ⑥ 두 번째 답을 부르는 횟수는 마저 싣기를 켜도 끄도 같다
+  const sixDrafts = [dp, dpa, dpn, solo2.meta ? '' : 'x', T2 + '가상통신법 시행령 제15조 원문은 검색 자료에 없다.', '종사 범위는 가상통신법 시행령 제15조가 정한다.'];
+  const calls2 = async () => { let n = 0; for (const d of sixDrafts) if ((await fill2(d, 'x ' + d15a.content)).items.length) n++; return n; };
+  const onN = await calls2();
+  RC.ANNEX_FILL_OPTS.completePart = false;
+  const offN = await calls2();
+  RC.ANNEX_FILL_OPTS.completePart = true;
+  eq('⑥ 두 번째 답 부른 수 — 마저 싣기 켬 = 끔', [onN, offN], [4, 4]);
+
+  // 끄기 — 셋 다 false면 1단계 그대로(바이트), 별표뿐이면 켜도 구역 글은 1단계와 같음
+  const d1 = '신고는 가상통신법 제10조에 따른다.\n\n서류 목록(별표 3)과 장비 기준(별표 7)은 이번 검색 자료에 없습니다.\n\n별표 4 원문도 검색 자료에 없다.';
+  const ctx1 = { loaded: [act10, act12, dec3, oth1], prompt: 'ctx ' + rows3[1].content };
+  const on1 = await RC.fetchAnnexFill(d1, ctx1, fns2);
+  Object.assign(RC.ANNEX_FILL_OPTS, { articles: false, keepDraft: false, completePart: false });
+  const off1 = await RC.fetchAnnexFill(d1, ctx1, fns2);
+  const offArt = await RC.fetchAnnexFill(T2 + '가상통신법 시행령 제15조 원문은 이번 검색 자료에 없습니다.', ctx1, fns2);
+  Object.assign(RC.ANNEX_FILL_OPTS, { articles: true, keepDraft: true, completePart: true });
+  eq('끄기 — 1단계 결과(원고 없음·v2 칸 없음)', [off1.keep, off1.meta.v2, off1.meta.arts, off1.kind, nm2(off1)], ['', undefined, undefined, '별표', ['3', '7', '4']]);
+  eq('끄기 — 조문은 읽지 않음', [offArt.items.length, offArt.meta], [0, null]);
+  eq('별표뿐이면 켜도 구역 글·조각·이름은 1단계와 같음(원고만 더함)', [on1.text === off1.text, JSON.stringify(on1.chunks) === JSON.stringify(off1.chunks), on1.labels, on1.keep.length > 0],
+    [true, true, off1.labels, true]);
+
+  // 처음 답 지키기 측정(사내 draft_loss와 같은 사례)
+  eq('잃은 것 세기 — 숫자·조문(표기만 다른 쉼표·띄어쓰기는 같음)', RC.annexFillLoss('3,000만 원과 2명, 30일 · 제15조제2항 · 제5조 · 별표 4 · 2.5GHz', '3000만원, 제15조 · 별표 4의2 · 2.5 GHz'),
+    { num: [2, 4], ref: [2, 3] });
+  eq('잃은 것 세기 — 「제5조」와 「제5조의2」는 다름', RC.annexFillLoss('제5조', '제5조의2'), { num: [0, 0], ref: [1, 1] });
+  eq('잃은 것 세기 — 조사가 붙은 숫자도 셈·「mm」 같은 영문 꼬리는 안 셈', RC.annexFillLoss('2명이 30일 안에 5mm', ''), { num: [2, 2], ref: [0, 0] });
+  eq('진행 줄 — 종류 낱말', ['조문', '조문·별표', '별표', undefined].map((k) => RC.annexFillBanner(['가 제1조'], k)),
+    ['⏳ 못 찾은 조문(가 제1조)을 넣어 답을 다시 쓰는 중…', '⏳ 못 찾은 조문·별표(가 제1조)를 넣어 답을 다시 쓰는 중…', '⏳ 못 찾은 별표(가 제1조)를 넣어 답을 다시 쓰는 중…', '⏳ 못 찾은 별표(가 제1조)를 넣어 답을 다시 쓰는 중…']);
 
   console.log(fails ? `실패 ${fails}/${total}` : `통과 ${total}/${total}`);
   process.exit(fails ? 1 : 0);
