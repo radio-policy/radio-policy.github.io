@@ -2281,13 +2281,18 @@
     return fs.length === 1 ? fs[0] : null;
   }
   // 처음 답 지키기 측정 — 처음 답의 단위 붙은 숫자와 조문·별표 번호 가운데 새 답에 없는 것(쉼표·띄어쓰기 무시). 표기만 바뀐 것도 빠진 것으로 센다 — 건수만 남긴다.
-  const ANNEX_FILL_LOSS_NUM_RE = /(?<![0-9.,])([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+(?:\.[0-9]+)?)\s?(%p|%|퍼센트|[만억천]\s?원|원|명|인|개월|개|년|월|일|시간|분|초|회|건|배|급|대|곳|㎒|㎓|㎑|MHz|GHz|kHz|Hz|kW|mW|W|dBm|dB|km|m)(?![A-Za-z])/g;
+  // 뒤보기(?<!)는 쓰지 않는다(옛 Safari에서 파일 전체가 안 읽힌다, #290) — 숫자 바로 앞 글자가 [0-9.,]인 일치는 annexFillLossTokens가 버리고
+  // 한 글자 뒤부터 다시 찾는다(사내 _LOSS_NUM_RE의 (?<![0-9.,])와 같은 결과). 앞 글자를 잡는 묶음 (^|[^0-9.,])으로 바꾸면 「10명5일」의 「5일」을 놓친다.
+  const ANNEX_FILL_LOSS_NUM_RE = /([0-9]{1,3}(?:,[0-9]{3})+|[0-9]+(?:\.[0-9]+)?)\s?(%p|%|퍼센트|[만억천]\s?원|원|명|인|개월|개|년|월|일|시간|분|초|회|건|배|급|대|곳|㎒|㎓|㎑|MHz|GHz|kHz|Hz|kW|mW|W|dBm|dB|km|m)(?![A-Za-z])/g;
   const ANNEX_FILL_LOSS_REF_RE = /(제\s?[0-9]+\s?조(?:\s?의\s?[0-9]+)?|별표\s?[0-9]+(?:\s?의\s?[0-9]+)?)(?![0-9])/g;
   function annexFillLossTokens(text) {
     const s = String(text || ''), nums = {}, refs = {};
     let m;
     const rn = new RegExp(ANNEX_FILL_LOSS_NUM_RE.source, 'g'), rr = new RegExp(ANNEX_FILL_LOSS_REF_RE.source, 'g');
-    while ((m = rn.exec(s))) nums[(m[1] + m[2]).replace(/[\s,]/g, '')] = 1;
+    while ((m = rn.exec(s))) {
+      if (m.index > 0 && /[0-9.,]/.test(s.charAt(m.index - 1))) { rn.lastIndex = m.index + 1; continue; }
+      nums[(m[1] + m[2]).replace(/[\s,]/g, '')] = 1;
+    }
     while ((m = rr.exec(s))) refs[m[1].replace(/\s/g, '')] = 1;
     return { nums: Object.keys(nums), refs: Object.keys(refs) };
   }
@@ -4381,7 +4386,7 @@
     ANNEX_FILL_ART_HEAD: ANNEX_FILL_ART_HEAD, ANNEX_FILL_KEEP_HEAD: ANNEX_FILL_KEEP_HEAD, ANNEX_FILL_KEEP_TAIL: ANNEX_FILL_KEEP_TAIL, ANNEX_FILL_ART_PART_NOTE: ANNEX_FILL_ART_PART_NOTE,
     annexFillKeepBlock: annexFillKeepBlock, annexFillArtSpots: annexFillArtSpots, annexFillMentions: annexFillMentions, annexFillPick: annexFillPick,
     annexFillArtFams: annexFillArtFams, annexFillArtItem: annexFillArtItem, annexFillAnnexItem: annexFillAnnexItem, annexFillBlock2: annexFillBlock2, annexFillKind: annexFillKind,
-    annexFillFollowNo: annexFillFollowNo, annexFillFollowFam: annexFillFollowFam, annexFillLoss: annexFillLoss,
+    annexFillFollowNo: annexFillFollowNo, annexFillFollowFam: annexFillFollowFam, annexFillLoss: annexFillLoss, annexFillLossTokens: annexFillLossTokens,
     // L8 경과조치 따라가기(#290)
     ADDENDUM_TRIGGER_RE: ADDENDUM_TRIGGER_RE, ADDENDUM_OPTS: ADDENDUM_OPTS, ADDENDUM_TITLE_RE: ADDENDUM_TITLE_RE,
     ADDENDUM_GENERIC_RE: ADDENDUM_GENERIC_RE, addendumKeywords: addendumKeywords, addendumForeign: addendumForeign,   // #290-보론 D2·D4

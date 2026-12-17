@@ -261,6 +261,27 @@ eq('진행 줄 — 둘까지 + 외 N', RC.annexFillBanner(['가 별표 1', '나 
     { num: [2, 4], ref: [2, 3] });
   eq('잃은 것 세기 — 「제5조」와 「제5조의2」는 다름', RC.annexFillLoss('제5조', '제5조의2'), { num: [0, 0], ref: [1, 1] });
   eq('잃은 것 세기 — 조사가 붙은 숫자도 셈·「mm」 같은 영문 꼬리는 안 셈', RC.annexFillLoss('2명이 30일 안에 5mm', ''), { num: [2, 2], ref: [0, 0] });
+  // 숫자 앞 글자 검사(뒤보기 없이, #290) — 사내 _loss_tokens((?<![0-9.,]))와 같은 토큰. 앞 글자를 잡는 묶음이면 「5일」을 놓친다.
+  const tok = (t) => { const k = RC.annexFillLossTokens(t); return [k.nums.slice().sort(), k.refs.slice().sort()]; };
+  eq('잃은 것 토큰 — 「10명5일」은 둘 다', tok('10명5일'), [['10명', '5일'], []]);
+  eq('잃은 것 토큰 — 「1,234.5원」은 셈하지 않음(사내와 같음)', tok('1,234.5원'), [[], []]);
+  eq('잃은 것 토큰 — 「12.3.4%」는 셈하지 않음', tok('12.3.4%'), [[], []]);
+  eq('잃은 것 토큰 — 앞이 영문이면 셈·쉼표·마침표면 안 셈', tok('a1명 b,2명 c.3명'), [['1명'], []]);
+  eq('잃은 것 토큰 — 붙은 같은 숫자·여러 마침표', tok('v10일 10일10일 · 5.5.5명 .5명 ,5명 5명'), [['10일', '5명'], []]);
+  eq('잃은 것 토큰 — 만·억·천 원과 %p·GHz', tok('5,000만 원 · 3천 원 · 0.5%p · 3.5GHz · 2.5Wh · 제 7 조 · 별표 3의2'), [['0.5%p', '3.5GHz', '3천원', '5000만원'], ['별표3의2', '제7조']]);
+  // 화면이 읽는 js(app.js·_shared/*.js)에 뒤보기((?<= · (?<!)가 들어가면 옛 Safari(16.4 이전)에서 파일 전체가 안 읽힌다(#290) — 주석 줄은 뺀다
+  {
+    const fs = require('fs');
+    const sh = path.join(__dirname, '..', 'supabase', 'functions', '_shared');
+    const files = [path.join(__dirname, '..', 'app.js')].concat(fs.readdirSync(sh).filter((f) => /\.js$/.test(f)).map((f) => path.join(sh, f)));
+    const hits = [];
+    files.forEach((f) => fs.readFileSync(f, 'utf8').split('\n').forEach((ln, i) => {
+      const t = ln.trim();
+      if (t.startsWith('//') || t.startsWith('*') || t.startsWith('/*')) return;
+      if (/\(\?<[=!]/.test(ln)) hits.push(path.basename(f) + ':' + (i + 1));
+    }));
+    eq('화면 js에 뒤보기 없음(주석 줄 빼고) — ' + files.length + '개 파일', hits, []);
+  }
   eq('진행 줄 — 종류 낱말', ['조문', '조문·별표', '별표', undefined].map((k) => RC.annexFillBanner(['가 제1조'], k)),
     ['⏳ 못 찾은 조문(가 제1조)을 넣어 답을 다시 쓰는 중…', '⏳ 못 찾은 조문·별표(가 제1조)를 넣어 답을 다시 쓰는 중…', '⏳ 못 찾은 별표(가 제1조)를 넣어 답을 다시 쓰는 중…', '⏳ 못 찾은 별표(가 제1조)를 넣어 답을 다시 쓰는 중…']);
 
