@@ -3501,7 +3501,87 @@ function fetchKbLawLists() {
   return _kbLawListsP;
 }
 
+// ── Claude SSE 스트림 읽기 도우미(2026-11-04, 히스토리 리포트 설계 §2·발견 19) ──
+// callClaude의 루프를 그대로 옮긴 것 — 자문과 히스토리 리포트가 같은 루프를 쓴다(복제하면 #205·#282 같은 수정을 따로 받게 된다).
+// h.onDelta(지금까지의 글) · h.onCitation(인용 1건 — 웹검색 citation 원본: url·title·cited_text) · h.onEvent(이벤트, 선택).
+// 돌려줌 {aiText, stopReason, sawStop, streamCut, error}: 오류가 나면 error에 원래 예외, streamCut에 사유(받은 부분은 aiText에 남는다).
+// 무수신 STREAM_IDLE_MS·끝 신호 없음 판정·text 블록 사이 빈 줄 규칙(#282)은 종전과 같다. rag.ts의 텔레그램 루프와 같은 규칙.
+async function readClaudeStream(res, h) {
+  h = h || {};
+  var st = { aiText: '', stopReason: null, sawStop: false, streamCut: null, error: null };
+  var aiText = '';            // 받은 글(끝에 st.aiText로) — 이름은 test_smoke TestAdvisoryStreamBlockJoin이 찾는 꼴 그대로
+  var afterNonText = false;   // 마지막 text 블록 뒤에 text 아닌 블록이 시작됐나 — 그때만 다음 text 블록 앞에 빈 줄(#282)
+  var reader = null;
+  var idleTimer = null;
+  function cite(c) { if (typeof h.onCitation === 'function') { try { h.onCitation(c); } catch(e) { /* 인용 수집 실패는 무시(fail-open) */ } } }
+  try {
+    reader = res.body.getReader();
+    const decoder = new TextDecoder('utf-8');
+    var buf = '';
+    while (true) {
+      // 무수신 감시(#205): 토큰·ping이 STREAM_IDLE_MS 동안 하나도 안 오면 연결이 죽은 것으로 보고 끊는다.
+      // 전체 소요 시간과 무관 — 글자가 계속 오는 2~5분 답변은 매 조각마다 타이머가 되돌아간다.
+      const chunk = await Promise.race([
+        reader.read(),
+        new Promise(function(_, rej) { idleTimer = setTimeout(function() { rej(new Error('IDLE_TIMEOUT')); }, STREAM_IDLE_MS); })
+      ]);
+      clearTimeout(idleTimer);
+      if (chunk.done) break;
+      buf += decoder.decode(chunk.value, { stream: true });
+      var events = buf.split(/\r?\n\r?\n/);
+      buf = events.pop();   // 마지막 미완성 조각은 다음 청크와 합침
+      for (var ei = 0; ei < events.length; ei++) {
+        var lines = events[ei].split(/\r?\n/);
+        for (var li = 0; li < lines.length; li++) {
+          var line = lines[li];
+          if (line.indexOf('data:') !== 0) continue;
+          var payload = line.slice(5).trim();
+          if (!payload || payload === '[DONE]') continue;
+          var evt;
+          try { evt = JSON.parse(payload); } catch(e) { continue; }
+          if (typeof h.onEvent === 'function') { try { h.onEvent(evt); } catch(e) { /* 부가 기록 실패는 무시 */ } }
+          if (evt.type === 'content_block_delta' && evt.delta) {
+            if (evt.delta.type === 'text_delta' && evt.delta.text) {
+              aiText += evt.delta.text;
+              if (typeof h.onDelta === 'function') h.onDelta(aiText);
+            } else if (evt.delta.type === 'citations_delta' && evt.delta.citation) {
+              cite(evt.delta.citation);
+            }
+          } else if (evt.type === 'content_block_start' && evt.content_block) {
+            (evt.content_block.citations || []).forEach(cite);
+            // 웹검색 전 서술("먼저 조문을 검색하겠습니다.")과 검색 후 본문이 다른 text 블록으로 오는데 이어 붙이면
+            // "…검색하겠습니다.# 분석:"처럼 붙는다(11:20 실측) — 앞 text 블록 뒤에 비본문 블록(웹검색 호출·결과·추론)이 끼었을 때만
+            // 빈 줄을 넣는다. 웹검색 도구가 있으면 옮겨 적은 인용 구간이 citations:[] 달린 별도 text 블록으로 와서, 연속 text 블록
+            // 사이에 넣으면 「…받아야 한다 ⏎⏎ . 다만」처럼 문장 한가운데가 끊긴다(#282). rag.ts와 동일 유지
+            if (evt.content_block.type === 'text') {
+              if (afterNonText && aiText && !/\n\s*$/.test(aiText)) aiText += '\n\n';
+              afterNonText = false;
+            } else afterNonText = true;
+          } else if (evt.type === 'message_delta' && evt.delta && evt.delta.stop_reason) {
+            st.stopReason = evt.delta.stop_reason;
+          } else if (evt.type === 'message_stop') {
+            st.sawStop = true;
+          } else if (evt.type === 'error') {
+            throw new Error((evt.error && evt.error.message) || '스트리밍 오류');
+          }
+        }
+      }
+    }
+  } catch(streamErr) {
+    clearTimeout(idleTimer);
+    try { if (reader) reader.cancel(); } catch(e) { /* 이미 닫힘 */ }
+    st.error = streamErr;
+    st.streamCut = (streamErr && streamErr.message === 'IDLE_TIMEOUT')
+      ? '서버에서 ' + Math.round(STREAM_IDLE_MS / 1000) + '초 동안 아무 응답이 없어 수신을 중단'
+      : '수신 중 연결이 끊김 (' + String((streamErr && streamErr.message) || streamErr).slice(0, 80) + ')';
+  }
+  if (!st.streamCut && !st.sawStop && !st.stopReason) st.streamCut = '끝 신호 없이 수신이 멈춤(잘렸을 수 있음)';
+  st.aiText = aiText;
+  return st;
+}
+
 async function callClaude(userText, onDelta, onStage) {
+  window._advAnnexFill = null;   // 못 찾은 별표 채우기(2026-12-16) — 이 답에서 바꿔 끼웠을 때만 아래에서 채운다(앞 질문의 값이 남지 않게 맨 처음에)
   if (!aiReady()) throw new Error(aiGateMsg());
   // 진행 단계 알림(2026-11-09) — 화면 전용 선택 콜백. 없거나 터져도 자문은 그대로 간다(loadingStage 참고)
   const stage = function(s) { try { if (typeof onStage === 'function') onStage(s); } catch(e) { /* 표시 실패는 무시 */ } };
@@ -3545,10 +3625,8 @@ async function callClaude(userText, onDelta, onStage) {
   window._advHistDropped = _hist.dropped;
 
   stage('answer');
-  const res = await claudeFetch({
-    method: 'POST',
-    site: 'advisory',
-    body: JSON.stringify({
+  // 요청 본문은 못 찾은 별표 채우기(아래, 2026-12-16)의 두 번째 답이 system만 바꿔 다시 쓴다 — 모델·노력·한도·도구를 한 곳에서
+  const advReq = {
       // 답 모델 Sonnet 5 → Opus 5.5(#340, 2026-11-09, 운영자 결정 (나)) — 텔레그램 rag.ts callSonnet과 같은 모델·노력.
       // 품질 A/B는 텔레그램 경로만 쟀다(결과_339_261108.md §7 P0o: 지금 운영보다 92 % 나음) — 같은 검색·같은 지시문이라 다시 재지 않음(운영자 결정).
       // Opus 5.5는 추론을 끌 수 없고(disabled 400) 노력 기본값이 medium — 측정한 꼴대로 적어 둔다. claude-proxy ALLOWED_MODELS를 먼저 배포할 것.
@@ -3564,7 +3642,11 @@ async function callClaude(userText, onDelta, onStage) {
       system: systemWithRag,
       tools: [{ type: 'web_search_20250305', name: 'web_search', max_uses: 3 }],
       messages: _hist.messages   // 직전 3턴·24,000자 이내만(B-8, #209)
-    })
+  };
+  const res = await claudeFetch({
+    method: 'POST',
+    site: 'advisory',
+    body: JSON.stringify(advReq)
   });
 
   if (!res.ok) {
@@ -3574,15 +3656,13 @@ async function callClaude(userText, onDelta, onStage) {
   }
 
   // ── SSE 스트림 파싱: text_delta 누적 + 웹검색 인용(citations_delta) 수집 ──
+  // 루프 본체는 readClaudeStream(히스토리 리포트와 공유, 2026-11-04 — 설계 §2 발견 19). 인용 수집 클로저(addCitation)·
+  // 화면 갱신(onDelta, <lawmap> 자르기)은 여기 그대로 두고 콜백으로 넘긴다 — 동작은 종전과 같다(P7 녹음 SSE 고정물 시험).
   var aiText = '';
   var cited = [];
   var seenUrl = new Set();
   var stopReason = null;
-  var sawStop = false;        // message_stop(끝 신호) 수신 여부 — 없이 멈추면 잘린 것(#205, B-7)
   var streamCut = null;       // 절단 사유(연결 끊김·무수신) — 받은 부분은 버리지 않고 이 사유를 답변 끝에 붙인다
-  var afterNonText = false;   // 마지막 text 블록 뒤에 text 아닌 블록이 시작됐나 — 그때만 다음 text 블록 앞에 빈 줄(#282)
-  var reader = null;
-  var idleTimer = null;
   // 인용 수집은 부가 정보 — 여기서 터져도 답변 표시는 살아야 하므로 통째로 삼킨다(fail-open)
   function addCitation(c) {
     try {
@@ -3592,74 +3672,25 @@ async function callClaude(userText, onDelta, onStage) {
     } catch(e) { /* 인용 1건 실패는 무시 */ }
   }
 
-  try {
-    reader = res.body.getReader();
-    const decoder = new TextDecoder('utf-8');
-    var buf = '';
-    while (true) {
-      // 무수신 감시(#205): 토큰·ping이 STREAM_IDLE_MS 동안 하나도 안 오면 연결이 죽은 것으로 보고 끊는다.
-      // 전체 소요 시간과 무관 — 글자가 계속 오는 2~5분 답변은 매 조각마다 타이머가 되돌아간다.
-      const chunk = await Promise.race([
-        reader.read(),
-        new Promise(function(_, rej) { idleTimer = setTimeout(function() { rej(new Error('IDLE_TIMEOUT')); }, STREAM_IDLE_MS); })
-      ]);
-      clearTimeout(idleTimer);
-      if (chunk.done) break;
-      buf += decoder.decode(chunk.value, { stream: true });
-      var events = buf.split(/\r?\n\r?\n/);
-      buf = events.pop();   // 마지막 미완성 조각은 다음 청크와 합침
-      for (var ei = 0; ei < events.length; ei++) {
-        var lines = events[ei].split(/\r?\n/);
-        for (var li = 0; li < lines.length; li++) {
-          var line = lines[li];
-          if (line.indexOf('data:') !== 0) continue;
-          var payload = line.slice(5).trim();
-          if (!payload || payload === '[DONE]') continue;
-          var evt;
-          try { evt = JSON.parse(payload); } catch(e) { continue; }
-          if (evt.type === 'content_block_delta' && evt.delta) {
-            if (evt.delta.type === 'text_delta' && evt.delta.text) {
-              aiText += evt.delta.text;
-              if (typeof onDelta === 'function') {
-                // <lawmap> 블록은 기계용 — 스트리밍 중 화면에 노출되지 않게 잘라서 전달
-                var lmCut = aiText.indexOf('<lawmap');
-                onDelta(lmCut === -1 ? aiText : aiText.slice(0, lmCut));
-              }
-            } else if (evt.delta.type === 'citations_delta' && evt.delta.citation) {
-              addCitation(evt.delta.citation);
-            }
-          } else if (evt.type === 'content_block_start' && evt.content_block) {
-            (evt.content_block.citations || []).forEach(addCitation);
-            // 웹검색 전 서술("먼저 조문을 검색하겠습니다.")과 검색 후 본문이 다른 text 블록으로 오는데 이어 붙이면
-            // "…검색하겠습니다.# 분석:"처럼 붙는다(11:20 실측) — 앞 text 블록 뒤에 비본문 블록(웹검색 호출·결과·추론)이 끼었을 때만
-            // 빈 줄을 넣는다. 웹검색 도구가 있으면 옮겨 적은 인용 구간이 citations:[] 달린 별도 text 블록으로 와서, 연속 text 블록
-            // 사이에 넣으면 「…받아야 한다 ⏎⏎ . 다만」처럼 문장 한가운데가 끊긴다(#282). rag.ts와 동일 유지
-            if (evt.content_block.type === 'text') {
-              if (afterNonText && aiText && !/\n\s*$/.test(aiText)) aiText += '\n\n';
-              afterNonText = false;
-            } else afterNonText = true;
-          } else if (evt.type === 'message_delta' && evt.delta && evt.delta.stop_reason) {
-            stopReason = evt.delta.stop_reason;
-          } else if (evt.type === 'message_stop') {
-            sawStop = true;
-          } else if (evt.type === 'error') {
-            throw new Error((evt.error && evt.error.message) || '스트리밍 오류');
-          }
-        }
+  var st = await readClaudeStream(res, {
+    onDelta: function(t) {
+      if (typeof onDelta === 'function') {
+        // <lawmap> 블록은 기계용 — 스트리밍 중 화면에 노출되지 않게 잘라서 전달
+        var lmCut = t.indexOf('<lawmap');
+        onDelta(lmCut === -1 ? t : t.slice(0, lmCut));
       }
-    }
-  } catch(streamErr) {
-    clearTimeout(idleTimer);
-    try { if (reader) reader.cancel(); } catch(e) { /* 이미 닫힘 */ }
+    },
+    onCitation: addCitation
+  });
+  aiText = st.aiText;
+  stopReason = st.stopReason;
+  if (st.error) {
     // #205(B-7): 받은 부분이 있으면 버리지 않는다 — 종전엔 오류만 띄우고 절반쯤 온 답도 사라졌다.
     // 사유를 답변 끝에 적고(아래) 정상 후처리(관계도·인용 검증·기록)로 넘긴다. 받은 게 없으면 종전대로 실패.
-    if (!aiText.trim()) { chatHistory.pop(); throw streamErr; }
-    streamCut = (streamErr && streamErr.message === 'IDLE_TIMEOUT')
-      ? '서버에서 ' + Math.round(STREAM_IDLE_MS / 1000) + '초 동안 아무 응답이 없어 수신을 중단'
-      : '수신 중 연결이 끊김 (' + String((streamErr && streamErr.message) || streamErr).slice(0, 80) + ')';
-    console.warn('스트림 절단 — 받은 부분 보존:', streamCut);
+    if (!aiText.trim()) { chatHistory.pop(); throw st.error; }
+    console.warn('스트림 절단 — 받은 부분 보존:', st.streamCut);
   }
-  if (!streamCut && !sawStop && !stopReason) streamCut = '끝 신호 없이 수신이 멈춤(잘렸을 수 있음)';
+  streamCut = st.streamCut;
 
   // <lawmap> 블록 추출·제거 (관계도 자동 축적 — 화면·히스토리에는 블록 없이 저장)
   lastLawmapData = null;
@@ -3669,6 +3700,65 @@ async function callClaude(userText, onDelta, onStage) {
   }
   // 닫는 태그가 잘린 미완성 블록까지 포함해 화면 텍스트에서 제거
   aiText = aiText.replace(/<lawmap>[\s\S]*?<\/lawmap>/g, '').replace(/<lawmap>[\s\S]*$/, '').replace(/\s+$/, '');
+
+  // ── 못 찾은 별표 채우기(2026-12-16, 켬 — 규칙은 rag_core.js ANNEX_FILL_OPTS, rag.ts answerAdvisory와 같은 자리) ──
+  // 초안이 「별표 N … 검색 자료에 없음」이라고 적었는데 그 별표가 KB에서 하나로 정해지면, 그 별표 전부를 가변부 끝에 붙여 같은 지시문·같은 대화로 답을
+  // 한 번 더 쓴다(초안은 모델에 주지 않는다). 그동안 초안은 화면에 그대로 두고 아래에 진행 줄을 붙인다 → 다 되면 본문을 새 답으로 바꾸고, 초안은 답 아래
+  // 「처음 쓴 답 보기」로 접는다(sendChat). 원문 대조는 아래에서 마지막 답에 한 번. 초안이 잘렸거나 두 번째 답이 실패·잘림·짧은 답이면 초안 그대로(fail-open).
+  // 두 번째 호출도 자문 한도를 1회 쓴다(claude-proxy가 모델 이름으로 센다) — 한도가 다 찼으면 429로 실패 → 초안. search_meta 행 fn 'annex_fill'(결과 outcome).
+  if (RagCore.ANNEX_FILL_OPTS && RagCore.ANNEX_FILL_OPTS.on && !streamCut && stopReason !== 'max_tokens' && aiText) {
+    try {
+      var fill = await RagCore.fetchAnnexFill(aiText, {
+        loaded: (ctx.lawExtra || []).concat(ctx.ragChunks || [], ctx.spillChunks || [], (ctx.addOns && ctx.addOns.chunks) || [], ctx.branch || [],
+          (ctx.scout && ctx.scout.chunks) || [], (ctx.pendingNew && ctx.pendingNew.chunks) || []),
+        prompt: systemStable + systemVariable
+      }, { noRows: fetchAnnexNoRows, rows: function(d, no) { return fetchAnnexRows(d, no); } });
+      if (fill.meta && lastAdvSearchMeta) lastAdvSearchMeta.push(fill.meta);
+      if (fill.items.length) {
+        var draftText = aiText, fillT0 = performance.now(), fillOut = 'fail';
+        var fillBanner = '\n\n' + RagCore.annexFillBanner(fill.labels);
+        if (typeof onDelta === 'function') onDelta(draftText + fillBanner);
+        try {
+          var res2 = await claudeFetch({ method: 'POST', site: 'advisory_fill', body: JSON.stringify(Object.assign({}, advReq, {
+            system: [systemWithRag[0], { type: 'text', text: systemVariable + fill.text }]   // 고정부(캐시) 그대로, 가변부 끝에 별표 구역
+          })) });
+          if (!res2.ok) fillOut = 'fail:' + res2.status;
+          else {
+            var cited2 = [], seen2 = new Set();
+            var st2 = await readClaudeStream(res2, {
+              // 다시 쓰는 답은 다 될 때까지 보이지 않는다 — 진행 줄 끝에 받은 글자 수만
+              onDelta: function(t) { if (typeof onDelta === 'function') onDelta(draftText + fillBanner + ' ' + t.length.toLocaleString() + '자'); },
+              onCitation: function(c) { try { if (c && c.url && !seen2.has(c.url)) { seen2.add(c.url); cited2.push({ url: String(c.url), title: String(c.title || c.url) }); } } catch(e) { /* 무시 */ } }
+            });
+            var t2 = String(st2.aiText || '');
+            var lm2 = t2.match(/<lawmap>\s*([\s\S]*?)\s*<\/lawmap>/);
+            t2 = t2.replace(/<lawmap>[\s\S]*?<\/lawmap>/g, '').replace(/<lawmap>[\s\S]*$/, '').replace(/\s+$/, '');
+            if (st2.error || st2.streamCut || st2.stopReason === 'max_tokens') fillOut = 'ans_cut';
+            else if (t2.length < RagCore.ANNEX_FILL_OPTS.minAnswer) fillOut = 'short';
+            else {
+              fillOut = 'swap';
+              aiText = t2;
+              cited = cited2;   // 웹 출처도 마지막 답의 것
+              if (lm2) { try { lastLawmapData = JSON.parse(lm2[1]); } catch(e) { /* 초안의 관계도 블록 유지 */ } }
+              // 인용 대조 재료 — 별표 조각 id는 맨 뒤(넘치면 verify-citations 상한 VERIFY_IDS_MAX에서 잘린다 — 그 수를 ids_cut에), 별표 이름은 대조 목록·배지에
+              fill.ids.forEach(function(id) { if (lastAdvChunkIds.indexOf(id) === -1) lastAdvChunkIds.push(id); });
+              fill.labels.forEach(function(s) {
+                if (lastAnnexSources.indexOf(s) === -1) lastAnnexSources.push(s);
+                if (lastRagSources.indexOf(ANNEX_SRC_PREFIX + s) === -1) lastRagSources.push(ANNEX_SRC_PREFIX + s);
+              });
+              if (lastAdvChunkIds.length > VERIFY_IDS_MAX) fill.meta.ids_cut = lastAdvChunkIds.length - VERIFY_IDS_MAX;
+              window._advAnnexFill = { draft: draftText, labels: fill.labels.slice() };
+            }
+          }
+        } catch(e2) { fillOut = 'fail'; console.warn('별표 채우기 두 번째 답 실패(초안 그대로):', e2); }
+        fill.meta.outcome = fillOut === 'swap' ? 'swap' : 'draft:' + fillOut;
+        fill.meta.ms2 = Math.round(performance.now() - fillT0);
+        fill.meta.draftChars = draftText.length;
+        if (fillOut === 'swap') fill.meta.ansChars = aiText.length;
+        else if (typeof onDelta === 'function') onDelta(draftText);   // 진행 줄 거두기
+      }
+    } catch(e) { console.warn('별표 채우기 실패(초안 그대로):', e); }
+  }
 
   // [원문 확인됨] 검증(#155-2·3안) — 표시가 붙은 인용의 원문이 실제로 근거 청크에 있었는지 서버가 대조하고,
   // 있었으면 판정기가 원문과 설명의 일치를 판정한다. 확인 못 한 것은 모두 회색 「원문 미확인 — 이유」(#292, 종전 #176 세 상태).
@@ -4490,6 +4580,16 @@ async function sendChat() {
       const cvDiv = document.createElement('div');
       cvDiv.innerHTML = citeVerdictSummaryHtml(window._advCiteVerdicts);
       while (cvDiv.firstChild) msgEl.appendChild(cvDiv.firstChild);
+    }
+
+    // 못 찾은 별표 채우기(2026-12-16) — 다시 쓴 답이면 그 사실 한 줄 + 처음 쓴 답(접어 둠). callClaude가 바꿔 끼웠을 때만 있다
+    if (window._advAnnexFill && window._advAnnexFill.draft) {
+      const afDiv = document.createElement('details');
+      afDiv.className = 'rag-sources';
+      afDiv.innerHTML = '<summary style="cursor:pointer"><i class="ti ti-table"></i>처음 답이 찾지 못한 별표(' + chEsc(window._advAnnexFill.labels.join(', ')) +
+        ')를 넣어 다시 쓴 답입니다 — 처음 쓴 답 보기</summary>' +
+        '<div style="margin-top:6px;padding:6px 10px;border-left:3px solid var(--border, #ccc);opacity:.85;font-size:12px">' + renderMd(window._advAnnexFill.draft) + '</div>';
+      msgEl.appendChild(afDiv);
     }
 
     // 이력 상한(B-8, #209)으로 앞 대화가 빠진 답변에만 한 줄 — AI가 앞 내용을 잊은 까닭이 보이게

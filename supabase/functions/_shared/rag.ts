@@ -1790,7 +1790,57 @@ export async function buildAdvisoryContext(sb: SupabaseClient, question: string)
     plan, branch: branch2, scout, checklist, annexWhole };
 }
 
+// ── 못 찾은 별표 채우기(2026-12-16, 켬 — 규칙은 rag_core.js ANNEX_FILL_OPTS, app.js callClaude와 같은 자리) ──
+// 초안이 「별표 N … 검색 자료에 없음」이라고 적었는데 그 별표가 KB에서 하나로 정해지면, 그 별표 전부를 가변부 끝에 붙여 같은 지시문·같은 질문으로 답을 한 번 더 쓰고
+// (초안은 모델에 주지 않는다) 그 답만 보낸다 — 텔레그램은 다 만든 뒤 보내므로 사용자는 두 번째 답만 본다(사내와 같은 꼴). 원문 대조는 마지막 답에 한 번(호출측).
+// Edge 벽시계(≈400초): 시작(t0)부터 edgeBudgetMs − edgeAnswerMinMs − edgeAfterMs 안에만 띄우고, edgeBudgetMs − edgeAfterMs가 지나면 기다리지 않고 초안으로.
+// 초안이 잘렸거나 두 번째 답이 실패·잘림·짧은 답이면 초안 그대로(fail-open). search_meta 행 fn 'annex_fill'(결과 outcome), api_usage 라벨 'rag.ts:annexFill'.
+type SonnetResult = Awaited<ReturnType<typeof callSonnet>>;
+async function annexFillTelegram(sb: SupabaseClient, apiKey: string, system: SystemBlock[], question: string, draft: SonnetResult, loaded: Chunk[], meta: SearchMeta, t0: number):
+  Promise<{ sonnet: SonnetResult; chunks: Chunk[]; labels: string[]; ids: number[] }> {
+  const same = { sonnet: draft, chunks: [] as Chunk[], labels: [] as string[], ids: [] as number[] };
+  const AF = RagCore.ANNEX_FILL_OPTS;
+  if (!AF || !AF.on || draft.cut || draft.stopReason === 'max_tokens' || !draft.sawStop || !draft.text.trim()) return same;
+  try {
+    const fill = await RagCore.fetchAnnexFill(draft.text, { loaded, prompt: system.map((b) => b.text).join('') },
+      { noRows: (no: string) => fetchAnnexNoRows(sb, no), rows: (d: string, no: string) => fetchAnnexRows(sb, d, no) });
+    if (fill.meta) meta.push(fill.meta);
+    if (!fill.items.length) return same;
+    const elapsed = Date.now() - t0;
+    let out = 'late';
+    let s2: SonnetResult | null = null;
+    const ft0 = Date.now();
+    if (elapsed <= AF.edgeBudgetMs - AF.edgeAnswerMinMs - AF.edgeAfterMs) {
+      const sys2: SystemBlock[] = system.slice(0, -1).concat([{ type: 'text', text: system[system.length - 1].text + fill.text }]);   // 고정부(캐시) 그대로, 가변부 끝에 별표 구역
+      let late = false;
+      const p2 = callSonnet(apiKey, sys2, question);
+      // 기다리지 않고 넘긴 뒤에 끝나도 비용은 남긴다(Edge가 살아 있는 동안만)
+      p2.then((r) => { if (late) recordApiUsage(sb, 'rag.ts:annexFill', r.model || ADVISORY_MODEL, r.usage).catch(() => {}); }).catch(() => {});
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        s2 = await Promise.race([p2, new Promise<null>((res) => { timer = setTimeout(() => res(null), Math.max(0, AF.edgeBudgetMs - AF.edgeAfterMs - elapsed)); })]);
+        if (!s2) late = true;
+        else {
+          await recordApiUsage(sb, 'rag.ts:annexFill', s2.model || ADVISORY_MODEL, s2.usage);
+          if (s2.cut || s2.stopReason === 'max_tokens' || !s2.sawStop) out = 'ans_cut';
+          else if (s2.text.trim().length < AF.minAnswer) out = 'short';
+          else out = 'swap';
+        }
+      } catch (e) { out = 'fail'; console.warn('[별표 채우기] 두 번째 답 실패(초안 그대로):', e); }
+      finally { clearTimeout(timer); }
+    }
+    fill.meta.outcome = out === 'swap' ? 'swap' : 'draft:' + out;
+    fill.meta.ms2 = Date.now() - ft0;
+    fill.meta.draftChars = draft.text.length;
+    if (out !== 'swap' || !s2) return same;
+    fill.meta.ansChars = s2.text.length;
+    console.log(`[별표 채우기] ${fill.labels.join(', ')} — 다시 쓴 답으로 바꿈(${Math.round(fill.meta.ms2 / 1000)}초)`);
+    return { sonnet: s2, chunks: fill.chunks as Chunk[], labels: fill.labels, ids: fill.ids };
+  } catch (e) { console.warn('[별표 채우기] 실패(초안 그대로):', e); return same; }
+}
+
 export async function answerAdvisory(sb: SupabaseClient, systemPrompt: string, question: string): Promise<AdvisoryResult> {
+  const t0 = Date.now();   // 못 찾은 별표 채우기의 시간 계산 시작점(Edge 벽시계)
   const apiKey = env('ANTHROPIC_API_KEY');
   if (!apiKey) throw new Error('ANTHROPIC_API_KEY 미설정');
   // DB 문서명 목록(#315 D1 ①) — 인용 검증의 이름 맞추기·ⓒ가 쓴다. 검색·답변 생성과 겹치게 지금 띄운다(실패는 cite_verify.js가 목록 없음으로)
@@ -1825,10 +1875,14 @@ export async function answerAdvisory(sb: SupabaseClient, systemPrompt: string, q
   const todayLine = '\n\n[오늘 날짜: ' + new Date(Date.now() + 9 * 3600e3).toISOString().slice(0, 10) + ' (KST)] 「현재」·「최근」·「예정」·「N년 N월 현재」 같은 시점 서술과 지시문의 「오늘 날짜」는 이 날짜를 기준으로 합니다.';
   system.push({ type: 'text', text: todayLine + systemVariable });
 
-  const sonnet = await callSonnet(apiKey, system, question);
-  const { webRefs, usage } = sonnet;
+  const draft = await callSonnet(apiKey, system, question);
+  await recordApiUsage(sb, 'rag.ts:callSonnet', draft.model || ADVISORY_MODEL, draft.usage);
+  // 못 찾은 별표 채우기(2026-12-16) — 바꿔 끼우면 아래는 두 번째 답(sonnet)을 쓴다. 끄거나 못 찾음 문장이 없으면 sonnet = 초안 그대로
+  const fill = await annexFillTelegram(sb, apiKey, system, question, draft,
+    (extra2 as unknown as Chunk[]).concat(chunks2, spill2, addOns.chunks, branch2, scout.chunks, pendingNew.chunks), searchMeta, t0);
+  const sonnet = fill.sonnet;
+  const { webRefs } = sonnet;
   let rawAnswer = sonnet.text;
-  await recordApiUsage(sb, 'rag.ts:callSonnet', sonnet.model || ADVISORY_MODEL, usage);
   // 잘린 답이 정상인 척하지 않게 표시(#205, B-7). 세 경우: 연결 절단 / 길이 상한(max_tokens 16000 — #281 12000, #340 Opus 5.5) / 끝 신호 없이 멈춤.
   if (sonnet.cut) rawAnswer += `\n\n⚠️ 답변이 도중에 끊겼습니다 — ${sonnet.cut}. 위 내용은 받은 부분까지입니다.`;
   else if (sonnet.stopReason === 'max_tokens') rawAnswer += '\n\n…(길이 제한으로 잘림 — 질문을 좁혀 다시 물어보세요)';
@@ -1847,8 +1901,9 @@ export async function answerAdvisory(sb: SupabaseClient, systemPrompt: string, q
       // 덧붙인 조문(#283 상한 구제·위임·같은 고시)도 대조 대상 — 판정 규칙(cite_verify.js)은 그대로, 근거 조각이 늘 뿐
       // 시행 전 제정 법령(#311)의 조각도 — 그 법령 조문 인용이 그 원문과 대조되게(맨 뒤)
       // 갈래 칸·정찰로 보탠 조문(#339)도 — 꺼 두면 둘 다 빈 목록(종전과 같은 입력). 통째로 실은 별표(ANNEX_OPTS.whole, 켬 — 12-11 운영자 결정)는 맨 뒤
-      answer: rawAnswer, chunks: (extra2 as unknown as Chunk[]).concat(chunks2).concat(citing.chunks).concat(spill2).concat(branch2).concat(addOns.chunks).concat(scout.chunks).concat(pendingNew.chunks).concat(yak.chunks).concat(annexWhole ? [RagCore.annexWholeChunk(annexWhole)] : []),
-      annexSources: annex.sources.concat(addOns.annexSources || [], scout.annexSources || []), systemPrompt,
+      // 못 찾은 별표 채우기(2026-12-16)로 다시 쓴 답이면 그 별표(별표 하나 = 조각 하나)가 맨 뒤, 별표 이름은 대조 목록 끝
+      answer: rawAnswer, chunks: (extra2 as unknown as Chunk[]).concat(chunks2).concat(citing.chunks).concat(spill2).concat(branch2).concat(addOns.chunks).concat(scout.chunks).concat(pendingNew.chunks).concat(yak.chunks).concat(annexWhole ? [RagCore.annexWholeChunk(annexWhole)] : []).concat(fill.chunks),
+      annexSources: annex.sources.concat(addOns.annexSources || [], scout.annexSources || [], fill.labels), systemPrompt,
       // 900은 24건 판정 JSON에 빠듯(#205). 상한 48(#340)이면 1차 출력이 최대 ≈2,800토큰(A/B P0o 19건 1,085 = 건당 ≈57) — 3000에 닿아 잘리지 않게 6000
       callHaiku: (sys: string, u: string) => callHaikuText(sb, apiKey, sys, u, 'rag.ts:citeJudge', 6000),
       // 2차 판정(Opus 5.5) — #284부터 판정 대상 전부를 항목 하나씩 보내고 2차가 표시를 정한다(1차는 기록·예비)
@@ -1872,7 +1927,7 @@ export async function answerAdvisory(sb: SupabaseClient, systemPrompt: string, q
   // 별표는 조문 다음·RAG 앞 — 금액·요율을 물은 답변의 정본이 별표이므로 잘리면 안 된다(#90).
   const sources: string[] = [];
   for (const h of (extra2 as unknown as Chunk[]).concat(branch2)) if (h.doc_name && !sources.includes(h.doc_name)) sources.push(h.doc_name);   // 갈래 칸(#339)은 정밀검색 뒤
-  for (const s of annex.sources.concat(addOns.annexSources || [], scout.annexSources || [])) { const t = '[별표] ' + s; if (!sources.includes(t)) sources.push(t); }   // 덧붙인 조문의 별표(#283-보론2)·정찰 별표(#339)도
+  for (const s of annex.sources.concat(addOns.annexSources || [], scout.annexSources || [], fill.labels)) { const t = '[별표] ' + s; if (!sources.includes(t)) sources.push(t); }   // 덧붙인 조문의 별표(#283-보론2)·정찰 별표(#339)·채운 별표(2026-12-16)도
   for (const c of chunks2) if (c.doc_name && !sources.includes(c.doc_name)) sources.push(c.doc_name);
   for (const c of spill2.concat(addOns.chunks, scout.chunks)) if (c.doc_name && !sources.includes(c.doc_name)) sources.push(c.doc_name);   // 덧붙인 조문(#283)·정찰로 보탠 조문(#339)
   for (const c of pendingNew.chunks) if (c.doc_name && !sources.includes(c.doc_name)) sources.push(c.doc_name);   // 시행 전 제정 법령(#311)
@@ -1892,7 +1947,8 @@ export async function answerAdvisory(sb: SupabaseClient, systemPrompt: string, q
   // 덧붙인 조문(#283)의 조각 id는 맨 뒤에 — 앞쪽 순서는 종전 그대로
   // 갈래 칸(#339)은 보강·역참조 조각 뒤, 정찰 조각은 덧붙인 조문 뒤 — 꺼 두면 둘 다 없다
   for (const h of (extra2 as unknown as Chunk[]).concat(chunks2 as Chunk[]).concat(addedIds.concat(citing.ids).map((id) => ({ id } as Chunk))).concat(branch2)
-    .concat(spill2).concat(addOns.ids.map((id) => ({ id } as Chunk))).concat(scout.ids.map((id) => ({ id } as Chunk))).concat(pendingNew.ids.map((id) => ({ id } as Chunk))).concat(yak.ids.map((id) => ({ id } as Chunk)))) {   // 시행 전 제정 법령(#311) 뒤에 사업자 이용약관(#312-보론2)이 맨 뒤
+    .concat(spill2).concat(addOns.ids.map((id) => ({ id } as Chunk))).concat(scout.ids.map((id) => ({ id } as Chunk))).concat(pendingNew.ids.map((id) => ({ id } as Chunk))).concat(yak.ids.map((id) => ({ id } as Chunk)))
+    .concat(fill.ids.map((id) => ({ id } as Chunk)))) {   // 시행 전 제정 법령(#311) 뒤에 사업자 이용약관(#312-보론2), 채운 별표(2026-12-16)가 맨 뒤
     if (typeof h.id === 'number' && !chunkIds.includes(h.id)) chunkIds.push(h.id);
   }
   return { answer, sources, webSources: webRefs, chunkIds, verdicts, searchMeta };

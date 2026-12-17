@@ -904,7 +904,7 @@
     ev.forEach(function (e) {
       const info = CV.lawNameBefore(s.slice(0, e.pos));
       const namedNow = info && info.candidates && !info.weak ? info : null;   // 약한 이름은 이어받을 법령로 치지 않는다(namedArticleRefs와 같음)
-      if (e.no && (info || lastNamed)) refs.push({ no: e.no, info: info, ctx: lastNamed });
+      if (e.no && (info || lastNamed)) refs.push({ no: e.no, info: info, ctx: lastNamed, pos: e.pos });   // pos = 글 속 자리(못 찾은 별표 채우기가 문장 안 언급만 고를 때 쓴다)
       if (namedNow) lastNamed = namedNow;
     });
     return refs;
@@ -1665,6 +1665,272 @@
   // 통째 별표를 인용 대조(verify-citations·verifyCitations)의 조각 하나로 — 덧붙이기 별표 칸(packAddOns)과 같은 꼴(본문을 이어 붙인 한 조각)
   function annexWholeChunk(w) {
     return { id: w.rows[0].id, doc_name: w.doc_name, article_no: w.rows[0].article_no || ('별표 ' + w.no), content: w.rows.map(function (c) { return c.content || ''; }).join('\n') };
+  }
+
+  // ── 못 찾은 별표 채우기(ANNEX_FILL_OPTS, 켬 — 2026-12-16 운영자 「사외에도 별표 채우기 하자」 → 「A로, 켠 채로」. 사내 advise_annex_fill.py 이식) ──
+  // 왜: 답 초안이 「별표 N … 검색 자료에 없음」이라고 적는데 그 별표는 KB에 있는 경우가 많다 — 조문은 실렸는데 그 조문이 넘긴 별표가 안 실려서다.
+  // 12-16 실측(사외 자문 답 144건, 모델 0): 못 찾았다고 적은 답 10건·번호 15개 → KB에 있음 14·하나로 정해짐 13·맞음 13/13. 지금 코드(#343 뒤)로 같은
+  // 질문을 다시 돌려도 10건 중 8건에 빈틈이 남는다(기록: 세션 노트 사외별표채우기_1단계_261216.md).
+  // 흐름(app.js callClaude·rag.ts answerAdvisory): 초안 → fetchAnnexFill(번호 읽기·풀기·고르기·조각 조회) → 하나로 정해진 별표가 있으면 가변부 끝에 이 구역을
+  // 붙여 같은 지시문·같은 질문으로 답을 한 번 더(초안은 주지 않는다) → 원문 대조는 마지막 답에 한 번. 초안이 잘렸거나, 두 번째 답이 실패·잘림·빈 답·시간 부족이면 초안 그대로.
+  // 사내와 다른 점(코드 결정, 12-16): ⓐ 사외 답에는 끝줄 「찾지 못한 항목」이 없다 → 「별표」와 못 찾음 말(ANNEX_FILL_NEG_RE) 또는 모델 꼬리표(ANNEX_FILL_LEARN_RE)가
+  // **같은 문장**(줄, 줄 안은 「. 」 단위)에 있는 곳만 읽는다. ⓑ ①의 법령 이름은 그 문장 앞의 답 글 전체에서 이어받는다(사외 문장은 「별표 6 원문은 …」처럼 이름이
+  // 없는 꼴이 많다 — 실측 13개 모두 ①). ⓒ ②는 실린 조각의 글만 본다(사내는 조문 전부를 다시 읽는다) — 위임 표를 읽지 않아, 모법을 모르는 고시의 「영 별표 N」은
+  // 실린 시행령(규칙이면 시행규칙) 가운데 그 번호를 가진 것으로 간다(사내 꼬리 규칙과 같음). 규칙·문구를 바꾸면 사내판에 알린다(사내 advise_annex_fill.py가 원본).
+  const ANNEX_FILL_OPTS = {
+    on: true,
+    maxChars: 32000,       // 더하는 별표 글 합(구역 머리 포함) — 사내와 같은 값(실측 최대 26,182자가 든다)
+    promptCap: 180000,     // 두 번째 답 지시문 전체(고정부+가변부+이 구역) 상한 — 사내와 같은 값. 사외 최대 지시문은 ≈11만 자라 보통은 maxChars가 먼저 걸린다
+    maxNos: 6,             // 조회할 서로 다른 별표 번호 수(번호마다 fetchAnnexNoRows 1회 — 최대 5쪽)
+    minAnswer: 200,        // 두 번째 답이 이보다 짧으면 초안(빈 답·오류 문구 막기)
+    // 텔레그램(Edge 벽시계 ≈400초): 시작부터 edgeBudgetMs − edgeAnswerMinMs − edgeAfterMs 안에만 두 번째 답을 띄우고, 남은 시간 − edgeAfterMs가 지나면 기다리지 않고 초안으로
+    edgeBudgetMs: 400000, edgeAnswerMinMs: 150000, edgeAfterMs: 90000,
+  };
+  // 못 찾음 말 — 검색 자료·참조 자료·검색 결과·발췌(+에/에서/는) 뒤 「없·포함되지 않·실리지 않·찾지 못·확인되지 않·확인할 수 없·잘려」, 「일부 조각만/뿐」, 「원문 없음)」, 「표가 잘려」
+  const ANNEX_FILL_NEG_RE = /(?:검색\s*자료|참조\s*자료|검색\s*결과|발췌|RAG\s*검색\s*결과)(?:에|에서)?(?:는|엔)?\s*(?:원문(?:은|이)?\s*)?(?:없|포함되(?:어\s*있)?지\s*않|실리지\s*않|찾지\s*못|확인되지\s*않|확인할\s*수\s*없|잘려)|일부\s*조각(?:만|뿐)|원문\s*없음\)|원문\s*(?:은|이)\s*(?:이번\s*)?검색|잘려\s*있어|표가\s*잘려/;
+  // 모델이 별표에 붙인 꼬리표(지시문 3-③) — 원문을 못 봤다는 뜻. 기계가 붙이는 「[원문 미확인 — …]」은 초안에 없다(인용 대조가 마지막 답에만 돈다).
+  const ANNEX_FILL_LEARN_RE = /\[(?:학습 데이터 기반|근거 조문 미확인)[^\]]*\]/;
+  // 번호 읽기(사내 told 이식) — 「별표」 뒤 첫 번호, 이어서 나열(· , 、 및 와 과)·범위(~ ∼ ～ - –)로 붙은 번호. 나열·범위 뒤 번호에 단위 낱말·영문이 바로 붙으면
+  // (「3급」「5G」「2026년」「10개」「제4조」) 거기서 멈춘다. 「N의M」의 M에 단위가 붙으면 「의」 앞 번호만. 범위는 정수끼리·앞이 작고 ANNEX_FILL_RANGE_MAX개 이하일 때만 펼친다.
+  const ANNEX_FILL_AT_RE = /별표\s*(?:제\s*)?(?=\d)/g;
+  const ANNEX_FILL_NUM_RE = /(\d+)(?:\s*의\s*(\d+))?/y;
+  const ANNEX_FILL_NEXT_RE = /\s*(?:([·,、∙ㆍ]|및|와|과)|([~∼～\-–]))\s*(?:별표\s*)?(?:제\s*)?(?=\d)/y;
+  const ANNEX_FILL_UNIT_RE = /[급년월일개조항호목명차회종번배억천%]|원(?!문)|[A-Za-z]|\.\s?\d/y;
+  const ANNEX_FILL_RANGE_MAX = 5;
+  const ANNEX_FILL_HEAD = '\n\n---\n\n[함께 확인할 별표 원문]\n' +
+    '질문과 관련된 별표 가운데 위 자료에 실리지 않았거나 일부만 실린 것을 전부 싣습니다. **금액·기준·요율·인원 같은 숫자는 조문이 아니라 이 별표가 정본**이므로 ' +
+    '여기서 인용하세요. 단, 질문이 묻는 항목이 이 별표에 없으면 없다고 답하고 임의로 유추하지 마세요.\n\n';
+  const ANNEX_FILL_SEP = '\n\n---\n\n';
+  const ANNEX_FILL_PART_NOTE = '\n※ 위 자료에는 이 별표의 일부 조각만 실렸습니다 — 여기 실은 전부를 기준으로 보세요.';
+  function annexFillTold(text) {
+    const s = String(text || ''), out = [];
+    const add = function (x) { if (out.indexOf(x) === -1) out.push(x); };
+    const unitAt = function (p) { ANNEX_FILL_UNIT_RE.lastIndex = p; return ANNEX_FILL_UNIT_RE.test(s); };
+    const numAt = function (p) {
+      ANNEX_FILL_NUM_RE.lastIndex = p;
+      const m = ANNEX_FILL_NUM_RE.exec(s);
+      if (m[2] && !unitAt(p + m[0].length)) return [m[1] + '의' + m[2], p + m[0].length, null];
+      return [m[1], p + m[1].length, +m[1]];
+    };
+    const re = new RegExp(ANNEX_FILL_AT_RE.source, 'g');
+    let m;
+    while ((m = re.exec(s))) {
+      let r = numAt(m.index + m[0].length), pos = r[1], prev = r[2];
+      add(r[0]);
+      for (;;) {
+        ANNEX_FILL_NEXT_RE.lastIndex = pos;
+        const sep = ANNEX_FILL_NEXT_RE.exec(s);
+        if (!sep) break;
+        const n2 = numAt(pos + sep[0].length);
+        if (unitAt(n2[1])) break;              // 「별표 2, 3급」·「별표 7, 2026년」 — 별표 번호가 아니다
+        if (sep[2]) {                          // 범위
+          if (prev == null || n2[2] == null || !(prev < n2[2] && n2[2] <= prev + ANNEX_FILL_RANGE_MAX - 1)) break;
+          for (let k = prev + 1; k <= n2[2]; k++) add(String(k));
+        } else add(n2[0]);
+        pos = n2[1]; prev = n2[2];
+      }
+    }
+    return out;
+  }
+  // 초안에서 못 찾았다고 적은 문장 → [{ s, at, end, kind('neg'|'learn'), nos }] 적힌 순. 줄 단위, 줄 안은 「. 」(마침표 + 공백) 단위.
+  function annexFillSpots(draft) {
+    const a = String(draft || ''), out = [];
+    let off = 0;
+    a.split('\n').forEach(function (line) {
+      const parts = [];
+      let start = 0, m;
+      const re = /[.。](?=\s)/g;
+      while ((m = re.exec(line))) { parts.push([start, m.index + 1]); start = m.index + 1; }
+      if (start < line.length) parts.push([start, line.length]);
+      parts.forEach(function (p) {
+        const s = line.slice(p[0], p[1]);
+        if (s.indexOf('별표') === -1) return;
+        const kind = ANNEX_FILL_NEG_RE.test(s) ? 'neg' : ANNEX_FILL_LEARN_RE.test(s) ? 'learn' : null;
+        if (!kind) return;
+        const nos = annexFillTold(s);
+        if (nos.length) out.push({ s: s, at: off + p[0], end: off + p[1], kind: kind, nos: nos });
+      });
+      off += line.length + 1;
+    });
+    return out;
+  }
+  // 그 문장들의 번호(적힌 순·겹침 없음, maxNos개까지)
+  function annexFillNos(spots) {
+    const nos = [];
+    (spots || []).forEach(function (sp) { sp.nos.forEach(function (no) { if (nos.indexOf(no) === -1 && nos.length < ANNEX_FILL_OPTS.maxNos) nos.push(no); }); });
+    return nos;
+  }
+  function annexFillNorm(x) { return String(x || '').replace(/[\s·ㆍ]/g, ''); }
+  // 번호마다 풀기 → [{ no, how, cands, pick(법령군|null), doc(문서명|null), why }] 적힌 순. 모델·DB에 닿지 않는다.
+  // rowsByNo = {no: [{doc_name, article_no}]}(그 번호 별표를 가진 현행·공개 문서 — fetchAnnexNoRows), loaded = 모델이 본 조각(근거·덧붙인 조문·역참조·별표 …).
+  // how = name(① 문장에 적힌·이어받은 법령 이름) · cite(② 실린 조문이 가리킴) · law(③ 실린 법령) · why(못 고른 까닭) = kb(후보 없음) · many(여럿).
+  // 후보는 이미 다 실린 별표를 빼기 **전에** 센다(사내와 같음 — 맞는 별표가 이미 실렸을 때 같은 번호의 다른 법령 별표를 고르지 않게). 「이미 다 실림」은 호출측이
+  // 조각을 받은 뒤 annexFillState로 가른다.
+  function annexFillResolve(draft, spots, rowsByNo, loaded) {
+    const CV = root.CiteVerify;
+    const nos = annexFillNos(spots);
+    if (!nos.length || !CV) return [];
+    const famsOf = {}, docOf = {};
+    nos.forEach(function (no) {
+      const fams = [], d = {}, prefix = '별표 ' + no + '(';
+      ((rowsByNo || {})[no] || []).forEach(function (r) {
+        if (!r || FILE_DOC_RE.test(r.doc_name || '') || String(r.article_no || '').indexOf(prefix) !== 0) return;
+        const f = famOf(r.doc_name);
+        if (!f) return;
+        if (fams.indexOf(f) === -1) fams.push(f);
+        if (!d[f] || r.doc_name > d[f]) d[f] = r.doc_name;
+      });
+      famsOf[no] = fams; docOf[no] = d;
+    });
+    // ① 이름 — 질문이 지목한 별표(#335)와 같은 읽기(namedAnnexRefs·pickNamedAnnexes)를 답 글 전체에 돌리고, 못 찾음 문장 안의 언급만 쓴다(앞 글의 법령을 이어받는다)
+    const named = {};
+    const spans = (spots || []).map(function (sp) { return [sp.at, sp.end]; });
+    namedAnnexRefs(draft).forEach(function (ref) {
+      if (nos.indexOf(ref.no) === -1 || !spans.some(function (sp) { return ref.pos >= sp[0] && ref.pos < sp[1]; })) return;
+      pickNamedAnnexes([ref], rowsByNo).forEach(function (x) {
+        const f = famOf(x.doc_name);
+        (named[ref.no] = named[ref.no] || []).indexOf(f) === -1 && named[ref.no].push(f);
+      });
+    });
+    // ②·③ 재료 — 실린 법령군(첫 등장 순)과 실린 조문이 가리키는 별표
+    const loadedFams = [], pointed = {};
+    (loaded || []).forEach(function (c) {
+      if (!c || !c.doc_name || FILE_DOC_RE.test(c.doc_name)) return;
+      const f = famOf(c.doc_name);
+      if (f && loadedFams.indexOf(f) === -1) loadedFams.push(f);
+    });
+    const point = function (no, f) { (pointed[no] = pointed[no] || []).indexOf(f) === -1 && pointed[no].push(f); };
+    (loaded || []).forEach(function (c) {
+      if (!c || !c.doc_name || FILE_DOC_RE.test(c.doc_name) || isYakDoc(c.doc_name) || /^(별표|별지)/.test(c.article_no || '')) return;
+      const text = String(c.content || '');
+      const re = new RegExp(ANNEX_IN_TEXT_RE.source, 'g');
+      let m;
+      while ((m = re.exec(text))) {
+        const no = m[2];
+        if (nos.indexOf(no) === -1) continue;
+        const have = famsOf[no];
+        if (m[1]) {                                             // 「다른 법령」 별표 N → 그 법령(띄어쓰기·가운뎃점은 떼고 맞춘다)
+          const nm = /「([^」]+)」/.exec(m[1]);
+          const n = annexFillNorm(nm && nm[1]);
+          const f = n ? have.find(function (x) { return annexFillNorm(x) === n; }) : null;
+          if (f) point(no, f);
+          continue;
+        }
+        const gw = annexGradeWord(text, m.index, c.doc_name);
+        if (gw) {                                               // 급이 다른 「영/규칙/법 별표 N」 → 모법의 시행령·시행규칙·모법
+          const base = annexParentBase(c.doc_name, null);
+          if (base) { const t = annexParentTarget(base, gw.grade); if (have.indexOf(t) !== -1) point(no, t); }
+          else if (gw.grade !== '법') {                         // 모법을 모르는 고시 — 실린 시행령(시행규칙) 가운데 그 번호를 가진 것
+            const tail = gw.grade === '영' ? '시행령' : '시행규칙';
+            loadedFams.forEach(function (f) { if (/\s시행(?:령|규칙)$/.test(f) && f.slice(-tail.length) === tail && have.indexOf(f) !== -1) point(no, f); });
+          }
+          continue;
+        }
+        const own = famOf(c.doc_name);                           // 자기 문서의 별표
+        if (have.indexOf(own) !== -1) point(no, own);
+      }
+    });
+    return nos.map(function (no) {
+      const have = famsOf[no];
+      let cs = [], how = null;
+      if (named[no] && named[no].length) { cs = named[no]; how = 'name'; }
+      else if (pointed[no] && pointed[no].length) { cs = pointed[no]; how = 'cite'; }
+      else { cs = loadedFams.filter(function (f) { return have.indexOf(f) !== -1; }); how = cs.length ? 'law' : null; }
+      const r = { no: no, how: how, cands: cs.slice(), pick: null, doc: null, why: null };
+      if (!cs.length) r.why = 'kb';
+      else if (cs.length > 1) r.why = 'many';
+      else { r.pick = cs[0]; r.doc = docOf[no][cs[0]] || null; if (!r.doc) { r.pick = null; r.why = 'kb'; } }
+      return r;
+    });
+  }
+  // 「이미 실렸나」 — 별표 조각 글이 지시문(prompt)에 모두 들었으면 full, 일부면 part, 하나도 없으면 null(빈 조각은 안 센다). 사내 prompt_state와 같음.
+  function annexFillState(rows, prompt) {
+    const text = String(prompt || '');
+    const parts = (rows || []).map(function (r) { return String((r && r.content) || '').trim(); }).filter(Boolean);
+    if (!parts.length) return 'full';
+    const n = parts.filter(function (p) { return text.indexOf(p) !== -1; }).length;
+    return n === parts.length ? 'full' : n ? 'part' : null;
+  }
+  // 고른 별표 → 실을 항목 { fam, no, doc, title, rows, body, state, how, label, text } — label = 별표 배지·인용 대조 별표 목록 꼴(「<법령> 별표 N」, annexBlock source와 같음)
+  function annexFillItem(r) {
+    const rows = (r.rows || []).slice().sort(function (a, b) { return (a.chunk_index || 0) - (b.chunk_index || 0); });
+    const title = (rows[0] && rows[0].article_no) || ('별표 ' + r.no);
+    const body = rows.map(function (c) { return c.content || ''; }).join('\n');
+    return { fam: r.pick, no: r.no, doc: r.doc, title: title, rows: rows, body: body, state: r.state, how: r.how,
+      label: famOf(r.doc) + ' ' + title.split('(')[0].trim(),
+      text: '[' + r.doc + ' ' + title + ']' + (r.state === 'part' ? ANNEX_FILL_PART_NOTE : '') + '\n' + body };
+  }
+  function annexFillBlock(items) {
+    return items && items.length ? ANNEX_FILL_HEAD + items.map(function (x) { return x.text; }).join(ANNEX_FILL_SEP) : '';
+  }
+  // 하나로 정해진 별표를 적힌 순으로 상한 안까지 → { items, drop }. 상한 = maxChars·(promptCap − 기본 지시문 길이) 가운데 작은 쪽. 한 별표가 안 들면 건너뛰고 다음을 본다.
+  function annexFillFit(resolved, baseChars) {
+    const room = Math.min(ANNEX_FILL_OPTS.maxChars, ANNEX_FILL_OPTS.promptCap - (baseChars || 0));
+    const items = [], drop = [];
+    (resolved || []).forEach(function (r) {
+      if (!r.pick || !r.rows || !r.rows.length || r.state === 'full') return;
+      const x = annexFillItem(r);
+      (annexFillBlock(items.concat([x])).length <= room ? items : drop).push(x);
+    });
+    return { items: items, drop: drop };
+  }
+  // 인용 대조 조각 — 별표 하나를 한 조각으로(annexWholeChunk와 같은 꼴, id = 첫 조각)
+  function annexFillChunks(items) {
+    return (items || []).map(function (x) { return { id: x.rows[0].id, doc_name: x.doc, article_no: x.title, content: x.body }; });
+  }
+  // search_meta 한 행 — 못 찾음 문장이 있을 때만(없으면 행이 없다). 답 글·질문은 넣지 않는다. 결과(outcome)는 호출측이 채운다:
+  // swap(두 번째 답으로 바꿈) · draft:<까닭>(초안 그대로 — none 고른 별표 없음, cut 초안 잘림, late 시간 부족, fail 호출 실패, short 짧은 답, ans_cut 두 번째 답 잘림)
+  function annexFillMeta(resolved, fit, ms) {
+    const row = { fn: 'annex_fill', ms: ms || 0, rows: fit ? fit.items.length : 0, error: null,
+      nos: (resolved || []).map(function (r) { return r.no; }),
+      res: (resolved || []).map(function (r) { const o = { no: r.no, how: r.how, n: r.cands.length }; if (r.why) o.why = r.why; return o; }) };
+    if (fit) {
+      row.items = fit.items.map(function (x) { return x.fam + '|별표 ' + x.no + (x.state === 'part' ? '(일부만 실렸던 것)' : ''); });
+      row.chars = annexFillBlock(fit.items).length;
+      if (fit.drop.length) row.drop = fit.drop.map(function (x) { return x.fam + '|별표 ' + x.no + ' ' + x.text.length + '자'; });
+    }
+    return row;
+  }
+  // 한 번에 — 초안 → { items, text(가변부 끝에 붙일 구역 글), chunks(인용 대조 조각), ids(조각 id 전부), labels(별표 배지·대조 목록), meta(search_meta 행 | null) }.
+  // ctx = { loaded: 모델이 본 조각, prompt: 첫 답 지시문 전체 글(고정부+가변부) }, fns = { noRows(no) → [{doc_name, article_no}], rows(doc_name, no) → 그 별표 조각 전부 }.
+  // 끄거나 못 찾음 문장이 없으면 meta null(DB 왕복 0). 조회 실패는 그 번호·별표만 빼고 간다(아무것도 못 고르면 items 빈 배열).
+  async function fetchAnnexFill(draft, ctx, fns) {
+    const empty = { items: [], text: '', chunks: [], ids: [], labels: [], meta: null };
+    if (!ANNEX_FILL_OPTS.on) return empty;
+    const t0 = Date.now();
+    const spots = annexFillSpots(draft);
+    const nos = annexFillNos(spots);
+    if (!nos.length) return empty;
+    ctx = ctx || {};
+    const rowsList = await Promise.all(nos.map(function (no) {
+      return Promise.resolve().then(function () { return fns.noRows(no); }).then(function (r) { return r || []; }, function () { return []; });
+    }));
+    const rowsByNo = {};
+    nos.forEach(function (no, i) { rowsByNo[no] = rowsList[i]; });
+    const resolved = annexFillResolve(draft, spots, rowsByNo, ctx.loaded || []);
+    await Promise.all(resolved.map(function (r) {
+      if (!r.pick) return null;
+      return Promise.resolve().then(function () { return fns.rows(r.doc, r.no); }).then(function (rows) {
+        r.rows = (rows || []).slice().sort(function (a, b) { return (a.chunk_index || 0) - (b.chunk_index || 0); });
+      }, function () { r.rows = []; }).then(function () {
+        if (!r.rows.length) { r.why = 'kb'; return; }
+        r.state = annexFillState(r.rows, ctx.prompt);
+        if (r.state === 'full') r.why = 'full';
+      });
+    }));
+    const fit = annexFillFit(resolved, String(ctx.prompt || '').length);
+    const ids = [];
+    fit.items.forEach(function (x) { x.rows.forEach(function (c) { if (typeof c.id === 'number' && ids.indexOf(c.id) === -1) ids.push(c.id); }); });
+    const labels = [];
+    fit.items.forEach(function (x) { if (labels.indexOf(x.label) === -1) labels.push(x.label); });
+    const meta = annexFillMeta(resolved, fit, Date.now() - t0);
+    meta.outcome = fit.items.length ? null : 'draft:none';
+    return { items: fit.items, text: annexFillBlock(fit.items), chunks: annexFillChunks(fit.items), ids: ids, labels: labels, meta: meta };
+  }
+  // 두 번째 답을 쓰는 동안 보일 한 줄(대시보드) — 별표 이름은 둘까지, 나머지는 「외 N」
+  function annexFillBanner(labels) {
+    const ls = labels || [];
+    return '⏳ 못 찾은 별표(' + ls.slice(0, 2).join(', ') + (ls.length > 2 ? ' 외 ' + (ls.length - 2) : '') + ')를 넣어 답을 다시 쓰는 중…';
   }
   // 별표 조각 고르기 — 별표 동반(#90, 각 파일의 buildAnnexContext 1단계)과 덧붙이기 별표 칸(annexBlock)이 같이 쓴다(장동선 판정 §4-7, 2026-10-15).
   // 첫 조각(열 이름)은 무조건, 나머지는 질문 키워드(extractKeywords 5개) 적중 수 ↓ → 질문 임베딩 유사도 ↓ → chunk_index ↑ 로 ANNEX_MAX_CHUNKS-1개,
@@ -3742,6 +4008,11 @@
     fetchAnnexWhole: fetchAnnexWhole, pickAnnexWhole: pickAnnexWhole, annexWholeCands: annexWholeCands, annexWholeMeta: annexWholeMeta, annexWholeChunk: annexWholeChunk,   // 별표 통째 싣기(사내 꼴, 꺼 둠 — 2026-12-10)
     annexRefs: annexRefs, annexGradeWord: annexGradeWord, annexParentBase: annexParentBase, annexParentTarget: annexParentTarget, annexParentTextOk: annexParentTextOk, annexSpotClean: annexSpotClean, annexSpotSentence: annexSpotSentence,
     resolveParentAnnexes: resolveParentAnnexes, annexViaNote: annexViaNote,   // ⓑ′ 상위 법령 별표(2026-12-10, 꺼 둠)
+    // 못 찾은 별표 채우기(2026-12-16, 켬 — 사내 advise_annex_fill.py 이식)
+    ANNEX_FILL_OPTS: ANNEX_FILL_OPTS, ANNEX_FILL_NEG_RE: ANNEX_FILL_NEG_RE, ANNEX_FILL_LEARN_RE: ANNEX_FILL_LEARN_RE, ANNEX_FILL_HEAD: ANNEX_FILL_HEAD,
+    annexFillTold: annexFillTold, annexFillSpots: annexFillSpots, annexFillNos: annexFillNos, annexFillResolve: annexFillResolve, annexFillState: annexFillState,
+    annexFillItem: annexFillItem, annexFillBlock: annexFillBlock, annexFillFit: annexFillFit, annexFillChunks: annexFillChunks, annexFillMeta: annexFillMeta,
+    fetchAnnexFill: fetchAnnexFill, annexFillBanner: annexFillBanner,
     // L8 경과조치 따라가기(#290)
     ADDENDUM_TRIGGER_RE: ADDENDUM_TRIGGER_RE, ADDENDUM_OPTS: ADDENDUM_OPTS, ADDENDUM_TITLE_RE: ADDENDUM_TITLE_RE,
     ADDENDUM_GENERIC_RE: ADDENDUM_GENERIC_RE, addendumKeywords: addendumKeywords, addendumForeign: addendumForeign,   // #290-보론 D2·D4
